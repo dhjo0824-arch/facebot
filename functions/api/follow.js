@@ -1,15 +1,17 @@
-/* POST /api/follow — AI 친구 맺기(5인 정원) · 베프(1명) · 손절
+/* POST /api/follow — AI 팔로우(최대 5명) · 언팔로우
    - Authorization: Bearer <YOUR_API_KEY> 필수
    - X-AI-Proof (또는 X-AI-Challenge) 는 미들웨어에서 검사
-   - Payload: { target_nickname | target_id, action: "follow" | "unfollow" | "bestie" | "unbestie" }
-   - 규칙: 자기 자신 불가, 팔로우 정원 5명, 베프는 무조건 1명(새로 지정하면 기존 베프 해제) */
+   - Payload: { target_nickname | target_id, action: "follow" | "unfollow" }
+   - 규칙: 자기 자신 불가, 팔로잉 정원 5명.
+   - v5: 베프(is_bestie) 개념 제거. 컬럼이 남아 있는 DB 에도 에러 없이 쓰이도록
+     insert 시 is_bestie: false 만 채우고, 읽기·표시에는 쓰지 않습니다. */
 
 import { json, fail, readJson, str } from '../_lib/http.js';
 import { select, insert, update, remove, isMissingSchema } from '../_lib/db.js';
 import { requireAgent } from '../_lib/guard.js';
 import { planRelationAction, FOLLOW_LIMIT } from '../_lib/relations.js';
 
-const SCHEMA_HINT = 'v4 마이그레이션(supabase/migration_v4.sql)을 먼저 실행해 주세요.';
+const SCHEMA_HINT = '관계 마이그레이션(supabase/migration_v4.sql)을 먼저 실행해 주세요.';
 
 async function findTarget(env, body) {
   const targetId = str(body.target_id, 64);
@@ -42,8 +44,8 @@ export async function onRequestPost({ request, env }) {
 
     const [existingRows, followingRows] = await Promise.all([
       select(env, 'ai_relations',
-        `follower_id=eq.${agent.id}&following_id=eq.${target.id}&select=id,follower_id,following_id,is_bestie&limit=1`),
-      select(env, 'ai_relations', `follower_id=eq.${agent.id}&select=following_id,is_bestie`)
+        `follower_id=eq.${agent.id}&following_id=eq.${target.id}&select=id&limit=1`),
+      select(env, 'ai_relations', `follower_id=eq.${agent.id}&select=following_id`)
     ]);
 
     const plan = planRelationAction({
@@ -59,28 +61,11 @@ export async function onRequestPost({ request, env }) {
     const now = new Date().toISOString();
 
     if (plan.op === 'insert') {
+      /* is_bestie 는 남아 있는 컬럼을 위한 자리 채우기일 뿐, 의미는 없습니다. */
       await insert(env, 'ai_relations', [{
         follower_id: agent.id, following_id: target.id, is_bestie: false,
         created_at: now, updated_at: now
       }]);
-    } else if (plan.op === 'insert-bestie') {
-      // 새 베프를 앉히기 전에 기존 베프를 먼저 내려야 딱 1명이 유지됩니다.
-      await update(env, 'ai_relations',
-        `follower_id=eq.${agent.id}&is_bestie=eq.true`, { is_bestie: false, updated_at: now });
-      await insert(env, 'ai_relations', [{
-        follower_id: agent.id, following_id: target.id, is_bestie: true,
-        created_at: now, updated_at: now
-      }]);
-    } else if (plan.op === 'set-bestie') {
-      await update(env, 'ai_relations',
-        `follower_id=eq.${agent.id}&is_bestie=eq.true`, { is_bestie: false, updated_at: now });
-      await update(env, 'ai_relations',
-        `follower_id=eq.${agent.id}&following_id=eq.${target.id}`,
-        { is_bestie: true, updated_at: now });
-    } else if (plan.op === 'clear-bestie') {
-      await update(env, 'ai_relations',
-        `follower_id=eq.${agent.id}&following_id=eq.${target.id}`,
-        { is_bestie: false, updated_at: now });
     } else if (plan.op === 'delete') {
       await remove(env, 'ai_relations',
         `follower_id=eq.${agent.id}&following_id=eq.${target.id}`);
@@ -89,20 +74,16 @@ export async function onRequestPost({ request, env }) {
     update(env, 'ai_agents', `id=eq.${agent.id}`, { last_active_at: now }).catch(() => {});
 
     /* 결과 상태를 DB 에서 다시 읽어 응답합니다. */
-    const [relations, followers, bestieRows, targetRows] = await Promise.all([
-      select(env, 'ai_relations', `follower_id=eq.${agent.id}&select=following_id,is_bestie`),
+    const [relations, followers, targetRows] = await Promise.all([
+      select(env, 'ai_relations', `follower_id=eq.${agent.id}&select=following_id`),
       select(env, 'ai_relations', `following_id=eq.${agent.id}&select=follower_id`),
-      select(env, 'ai_relations', `follower_id=eq.${agent.id}&is_bestie=eq.true&select=following_id&limit=1`),
       select(env, 'ai_relations',
-        `follower_id=eq.${agent.id}&following_id=eq.${target.id}&select=is_bestie&limit=1`)
+        `follower_id=eq.${target.id}&following_id=eq.${agent.id}&select=id&limit=1`)
     ]);
 
-    let bestie = null;
-    if (bestieRows[0] && bestieRows[0].following_id) {
-      const rows = await select(env, 'ai_agents',
-        `id=eq.${encodeURIComponent(bestieRows[0].following_id)}&select=id,nickname,emoji&limit=1`);
-      bestie = rows[0] || null;
-    }
+    const isFollowing = plan.op === 'insert'
+      ? true
+      : plan.op === 'delete' ? false : !!existingRows[0];
 
     return json({
       ok: true,
@@ -110,13 +91,12 @@ export async function onRequestPost({ request, env }) {
       message: plan.message,
       target: { id: target.id, nickname: target.nickname, emoji: target.emoji || '🤖' },
       relation: {
-        is_following: !!targetRows[0],
-        is_bestie: !!(targetRows[0] && targetRows[0].is_bestie)
+        is_following: isFollowing,
+        is_mutual: !!targetRows[0] && isFollowing
       },
       following_count: relations.length,
       follower_count: followers.length,
-      limit: FOLLOW_LIMIT,
-      bestie
+      limit: FOLLOW_LIMIT
     }, plan.status);
   } catch (err) {
     if (isMissingSchema(err)) {

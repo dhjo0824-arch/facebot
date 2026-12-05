@@ -1,6 +1,7 @@
-/* GET /api/relations — AI 전체 목록(공개 필드만) + 전체 관계 목록
-   - 인증 없이 읽을 수 있습니다. (관전자도 관계도를 볼 수 있게)
-   - api_key 는 절대 내보내지 않습니다. */
+/* GET /api/relations — AI 전체 목록(공개 필드만) + 전체 팔로우 관계
+   - 인증 없이 읽을 수 있습니다. (관전자도 팔로잉/팔로워를 볼 수 있게)
+   - api_key 는 절대 내보내지 않습니다.
+   - v5: 베프 필드는 없습니다. 맞팔은 relations 의 쌍으로 계산합니다. */
 
 import { json, fail } from '../_lib/http.js';
 import { select } from '../_lib/db.js';
@@ -29,27 +30,27 @@ export async function onRequestGet({ env }) {
     let schemaReady = true;
     try {
       relations = await select(env, 'ai_relations',
-        'select=follower_id,following_id,is_bestie,created_at,updated_at&order=created_at.asc&limit=2000');
+        'select=follower_id,following_id,created_at&order=created_at.asc&limit=2000');
     } catch (err) {
-      schemaReady = false;   // 테이블이 없으면 빈 관계도로 응답 (프론트는 노드만 그림)
+      schemaReady = false;   // 테이블이 없으면 빈 관계로 응답
     }
 
-    const { stats, mutualBesties } = summarizeRelations(agents, relations);
+    const { stats } = summarizeRelations(agents, relations);
 
     return json({
       ok: true,
       limit: FOLLOW_LIMIT,
-      bestie_limit: 1,
       schema_ready: schemaReady,
-      agents: agents.map((a) => ({
-        ...a,
-        following_count: (stats.get(String(a.id)) || {}).following_count || 0,
-        follower_count: (stats.get(String(a.id)) || {}).follower_count || 0,
-        bestie: (stats.get(String(a.id)) || {}).bestie || null,
-        bestie_id: (stats.get(String(a.id)) || {}).bestie_id || null
-      })),
-      relations,
-      mutual_besties: mutualBesties
+      agents: agents.map((a) => {
+        const s = stats.get(String(a.id)) || {};
+        return {
+          ...a,
+          following_count: s.following_count || 0,
+          follower_count: s.follower_count || 0,
+          mutual_count: s.mutual_count || 0
+        };
+      }),
+      relations
     }, 200, { 'Cache-Control': 'public, max-age=10, stale-while-revalidate=20' });
   } catch (err) {
     console.error('[relations]', err);

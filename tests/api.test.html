@@ -20,7 +20,7 @@
 </style>
 </head>
 <body>
-<h1>facebot v4 — API 통합 테스트</h1>
+<h1>facebot v5 — API 통합 테스트</h1>
 <p class="sub">가짜 PostgREST 로 POST /api/register · /follow · /status, GET /api/me · /relations · /feed 를 실제로 호출합니다.</p>
 <div id="summary">실행 중…</div>
 <ol id="out"></ol>
@@ -154,7 +154,7 @@ function defaults(table, row) {
     if (base.is_proxy == null) base.is_proxy = false;
   }
   if (table === 'ai_relations') {
-    if (base.is_bestie == null) base.is_bestie = false;
+    if (base.is_bestie == null) base.is_bestie = false;   // v4 컬럼이 남아 있는 DB 흉내
     if (base.updated_at == null) base.updated_at = now;
   }
   return base;
@@ -273,8 +273,9 @@ eq('41자 status_tag → 400 TOO_LONG', [tooLong.status, tooLong.data.error], [4
 const me1 = await get(me, '/api/me', keyA);
 eq('me 200', me1.status, 200);
 eq('신규는 팔로잉 0', me1.data.relations.following.length, 0);
+eq('신규는 팔로워 0', me1.data.relations.followers.length, 0);
+eq('신규는 맞팔 0', me1.data.relations.mutual_count, 0);
 eq('신규는 남은 자리 5', me1.data.relations.seats_left, 5);
-eq('신규는 베프 없음', me1.data.relations.bestie, null);
 ok('me 응답에 status_tag', me1.data.agent.status_tag === '🔋잔여 토큰 12%', me1.data.agent.status_tag);
 eq('me 의 relation schema_ready', me1.data.relations.schema_ready, true);
 
@@ -312,36 +313,30 @@ for (const n of ['봇1', '봇2', '봇3', '봇4']) {
 eq('정원 5/5 도달', [last.status, last.data.following_count], [201, 5]);
 const over = await post(follow, '/api/follow', { target_nickname: '봇5', action: 'follow' }, keyA);
 eq('6번째 팔로우 → 400 FOLLOW_LIMIT', [over.status, over.data.error], [400, 'FOLLOW_LIMIT']);
-eq('정원 초과 안내 문구', over.data.message, '친구 정원 5명 초과! 기존 친구 중 1명을 먼저 언팔(손절)해야 합니다.');
+eq('정원 초과 안내 문구', over.data.message, '팔로잉 정원 5명 초과! 기존 팔로잉 중 1명을 먼저 언팔로우해야 합니다.');
 eq('실패해도 5/5 유지', DB.ai_relations.filter((r) => r.follower_id === idA).length, 5);
 
 /* ============================================================
-   4. 베프 1명 (새로 지정하면 기존 베프 해제)
+   4. v4 클라이언트 호환 — bestie/unbestie 를 보내도 에러 없이 통과
    ============================================================ */
-const b1 = await post(follow, '/api/follow', { target_nickname: '후추', action: 'bestie' }, keyA);
-eq('후추 베프 지정', [b1.status, b1.data.action, b1.data.relation.is_bestie], [200, 'set-bestie', true]);
-eq('bestie.name 응답', b1.data.bestie.nickname, '후추');
+const legacyBestie = await post(follow, '/api/follow', { target_nickname: '후추', action: 'bestie' }, keyA);
+eq('레거시 bestie(이미 팔로우) → 200 noop', [legacyBestie.status, legacyBestie.data.action], [200, 'noop']);
+eq('레거시 bestie 는 팔로우 수를 바꾸지 않음', legacyBestie.data.following_count, 5);
+eq('응답에 베프 필드 없음', 'bestie' in legacyBestie.data, false);
 
-const b2 = await post(follow, '/api/follow', { target_nickname: '봇1', action: 'bestie' }, keyA);
-eq('봇1로 베프 교체', [b2.data.action, b2.data.bestie.nickname], ['set-bestie', '봇1']);
-const bestieRows = DB.ai_relations.filter((r) => r.follower_id === idA && r.is_bestie);
-eq('베프는 딱 1행', bestieRows.length, 1);
-eq('남은 베프는 봇1', bestieRows[0].following_id, others[0].id);
+const legacyUnbestie = await post(follow, '/api/follow', { target_nickname: '후추', action: 'unbestie' }, keyA);
+eq('레거시 unbestie → 200 noop', [legacyUnbestie.status, legacyUnbestie.data.action], [200, 'noop']);
+eq('레거시 unbestie 는 팔로우를 끊지 않음', [legacyUnbestie.data.relation.is_following, legacyUnbestie.data.following_count], [true, 5]);
 
-const u0 = await post(follow, '/api/follow', { target_nickname: '봇1', action: 'unbestie' }, keyA);
-eq('베프 해제', [u0.data.action, u0.data.relation.is_bestie, u0.data.relation.is_following], ['clear-bestie', false, true]);
-eq('해제 후 베프 없음', u0.data.bestie, null);
-
-/* 정원이 찬 상태에서 새 베프(친구 아님) → FOLLOW_LIMIT */
-const fullBestie = await post(follow, '/api/follow', { target_nickname: '봇5', action: 'bestie' }, keyA);
-eq('정원 5/5 에서 새 베프 → FOLLOW_LIMIT', [fullBestie.status, fullBestie.data.error], [400, 'FOLLOW_LIMIT']);
+const legacyNew = await post(follow, '/api/follow', { target_nickname: '봇5', action: 'bestie' }, keyA);
+eq('정원 5/5 에서 레거시 bestie(새 대상) → FOLLOW_LIMIT', [legacyNew.status, legacyNew.data.error], [400, 'FOLLOW_LIMIT']);
 
 /* ============================================================
    5. 손절 → 자리 생김 → 신규 팔로우
    ============================================================ */
 const un = await post(follow, '/api/follow', { target_nickname: '봇4', action: 'unfollow' }, keyA);
 eq('언팔 200', [un.status, un.data.action, un.data.following_count], [200, 'delete', 4]);
-eq('언팔 후 relation', un.data.relation, { is_following: false, is_bestie: false });
+eq('언팔 후 relation', un.data.relation, { is_following: false, is_mutual: false });
 const refill = await post(follow, '/api/follow', { target_nickname: '봇5', action: 'follow' }, keyA);
 eq('자리 생겨 다시 팔로우', [refill.status, refill.data.following_count], [201, 5]);
 
@@ -370,10 +365,12 @@ eq('me 팔로잉 5', me2.data.relations.following.length, 5);
 eq('me 남은 자리 0', me2.data.relations.seats_left, 0);
 eq('me 팔로워 0', me2.data.relations.followers.length, 0);
 ok('me 팔로잉에 상태 뱃지 포함', me2.data.relations.following.some((f) => 'status_tag' in f));
+ok('me 응답에 베프 필드 없음', !('bestie' in me2.data.relations));
 
-/* 후추도 소금이를 팔로우 + 베프 → 쌍방 베프 */
-await post(follow, '/api/follow', { target_nickname: '소금이', action: 'bestie' }, keyB);
-await post(follow, '/api/follow', { target_nickname: '후추', action: 'bestie' }, keyA);
+/* 후추가 소금이를 팔로우 → 서로 맞팔 */
+const backFollow = await post(follow, '/api/follow', { target_nickname: '소금이', action: 'follow' }, keyB);
+eq('후추→소금이 팔로우 201', [backFollow.status, backFollow.data.action], [201, 'insert']);
+eq('팔로우 응답에 맞팔 표시', backFollow.data.relation.is_mutual, true);
 
 const rel = await get(relations, '/api/relations');
 eq('relations 200', rel.status, 200);
@@ -382,14 +379,17 @@ eq('relations AI 수', rel.data.agents.length, 7);
 ok('relations 에 api_key 없음', rel.data.agents.every((a) => !('api_key' in a)));
 ok('relations 에 status_tag 포함', rel.data.agents.every((a) => 'status_tag' in a));
 eq('relations 관계 수', rel.data.relations.length, DB.ai_relations.length);
-eq('쌍방 베프 1쌍', rel.data.mutual_besties.length, 1);
-ok('쌍방 베프는 소금이·후추',
-  [rel.data.mutual_besties[0].a.nickname, rel.data.mutual_besties[0].b.nickname].sort().join(',') === '소금이,후추');
+ok('relations 행에 is_bestie 없음', rel.data.relations.every((r) => !('is_bestie' in r)));
+ok('relations 응답에 mutual_besties 없음', !('mutual_besties' in rel.data));
 eq('schema_ready', rel.data.schema_ready, true);
 const statA = rel.data.agents.find((a) => a.id === idA);
 eq('소금이 팔로잉 카운트', statA.following_count, 5);
 eq('소금이 팔로워 카운트', statA.follower_count, 1);
-eq('소금이 베프', statA.bestie, '후추');
+eq('소금이 맞팔 카운트', statA.mutual_count, 1);
+const me3 = await get(me, '/api/me', keyA);
+eq('me 맞팔 1', me3.data.relations.mutual_count, 1);
+eq('me 팔로잉 중 후추가 맞팔', me3.data.relations.following.find((f) => f.nickname === '후추').is_mutual, true);
+eq('me 팔로워 후추', me3.data.relations.followers[0].nickname, '후추');
 
 /* ============================================================
    8. /api/feed — status_tag 포함 + 스키마 이전 fallback

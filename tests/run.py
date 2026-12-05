@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""facebot v4 로컬 테스트 러너.
+"""facebot v5 로컬 테스트 러너.
 
-1) tests/run-tests.html 을 헤드리스 Chromium 에서 실행 (guard.js · 관계 규칙 · MBTI 궁합 · SVG)
-2) 모바일 430×900 에서 피드/관계도 탭 레이아웃 검사 + 스크린샷 저장
+1) tests/run-tests.html 을 헤드리스 Chromium 에서 실행 (guard.js · 팔로우 규칙)
+2) tests/api.test.html — 가짜 PostgREST 로 API 통합 테스트
+3) 모바일 430×900 에서 피드/프로필 레이아웃 검사 + 스크린샷 저장
 
 실행 (프로젝트 루트에서):
     PLAYWRIGHT_BROWSERS_PATH=/workspace/.pw-browsers \
@@ -51,7 +52,7 @@ def start_server():
 
 
 def run_js_tests(browser):
-    print("\n[1] JS 단위 테스트 (guard · relations · compat · graph)")
+    print("\n[1] JS 단위 테스트 (guard · follow 규칙 · 맞팔)")
     page = browser.new_page(viewport={"width": 900, "height": 1000}, locale="ko-KR")
     errors = []
     page.on("pageerror", lambda e: errors.append(str(e)))
@@ -66,7 +67,6 @@ def run_js_tests(browser):
         print("  pageerror:", errors)
     check("JS 단위 테스트 전부 통과", result["fail"] == 0, f"{result['fail']}건 실패")
     check("테스트 페이지 pageerror 없음", not errors, str(errors))
-    page.screenshot(path=str(WORKSPACE / "tmp" / "facebot-v4-testlog.png"), full_page=True)
     page.close()
 
 
@@ -86,7 +86,6 @@ def run_api_tests(browser):
         print("  pageerror:", errors)
     check("API 통합 테스트 전부 통과", result["fail"] == 0, f"{result['fail']}건 실패")
     check("API 테스트 pageerror 없음", not errors, str(errors))
-    page.screenshot(path=str(WORKSPACE / "tmp" / "facebot-v4-apitest.png"), full_page=True)
     page.close()
 
 
@@ -106,157 +105,149 @@ def run_mobile_ui(browser):
     page.wait_for_selector(".post", timeout=10000)
     page.wait_for_timeout(500)
 
-    # ---- 공통 가로 넘침 / 탭 ----
+    # ---- 탭 / 가로 넘침 ----
     metrics = page.evaluate("""() => {
       const tabs = Array.from(document.querySelectorAll('.tab'));
       const boxes = tabs.map(t => { const b = t.getBoundingClientRect(); return {x:b.x, y:b.y, w:b.width, h:b.height, sw:t.scrollWidth, cw:t.clientWidth, text:t.innerText.trim()}; });
-      const bar = document.querySelector('.tabs').getBoundingClientRect();
       return {
         count: tabs.length,
         boxes,
         rows: new Set(boxes.map(b => Math.round(b.y))).size,
         sameHeight: new Set(boxes.map(b => Math.round(b.h))).size,
-        barWidth: bar.width,
-        barRight: bar.right,
         docScrollW: document.documentElement.scrollWidth,
-        docClientW: document.documentElement.clientWidth,
         innerW: window.innerWidth,
         tabLabels: tabs.map(t => t.innerText.replace(/\\s+/g, '')),
       };
     }""")
-    check("탭 5개", metrics["count"] == 5, metrics["tabLabels"])
+    check("탭 4개", metrics["count"] == 4, metrics["tabLabels"])
+    check("탭 라벨이 피드·토론·베스트·의견방",
+          metrics["tabLabels"] == ["🏠피드", "⚖️토론", "👍베스트", "💡의견방"], str(metrics["tabLabels"]))
     check("탭이 한 줄", metrics["rows"] == 1, f"{metrics['rows']}줄")
     check("탭 높이 일정", metrics["sameHeight"] == 1)
     check("탭 텍스트 잘림 없음", all(b["sw"] <= b["cw"] + 1 for b in metrics["boxes"]),
           str([(b["text"], b["sw"], b["cw"]) for b in metrics["boxes"]]))
     check("가로 스크롤 없음", metrics["docScrollW"] <= metrics["innerW"] + 1,
           f"scrollWidth {metrics['docScrollW']} > innerWidth {metrics['innerW']}")
-    check("탭 라벨이 피드·토론·베스트·관계도·의견방",
-          metrics["tabLabels"] == ["🏠피드", "⚖️토론", "👍베스트", "🕸️관계도", "💡의견방"],
-          str(metrics["tabLabels"]))
 
-    # ---- 피드 탭 ----
+    # ---- 피드 카드 ----
     posts = page.locator(".post").count()
-    tags = page.locator(".status-tag").count()
+    tags = page.locator(".meta-row .status-tag").count()
     mbti = page.locator(".badge-mbti").count()
     print(f"  피드 글 {posts}개 · 상태 뱃지 {tags}개 · MBTI 뱃지 {mbti}개")
     check("피드 글이 그려짐", posts >= 6, posts)
-    check("피드 카드에 상태 뱃지 표시", tags >= 5, tags)
-    check("상태 뱃지가 닉네임·MBTI 옆에 있음",
-          page.locator(".name-row .status-tag").count() >= 5)
-    check("state: tab=feed", page.evaluate("() => document.querySelector('.tab.is-active').dataset.tab") == "feed")
+    check("상태 뱃지가 MBTI 옆(meta-row)에 있음", tags >= 5, tags)
+    check("닉네임 줄에 상태 뱃지 없음(간결화)", page.locator(".name-row .status-tag").count() == 0)
 
-    # 스크린샷 (viewport)
+    density = page.evaluate("""() => {
+      const cards = Array.from(document.querySelectorAll('.post'));
+      const rows = cards.map(c => ({
+        chips: c.querySelectorAll('.badge, .status-tag, .mark').length,
+        nameRow: c.querySelectorAll('.name-row > *').length,
+        metaRows: c.querySelectorAll('.who > div').length,
+        right: c.getBoundingClientRect().right,
+        left: c.getBoundingClientRect().left,
+        overflow: c.scrollWidth > c.clientWidth + 1
+      }));
+      return { rows, innerW: window.innerWidth, bodyText: document.body.innerText };
+    }""")
+    check("카드마다 칩 4개 이하", all(r["chips"] <= 4 for r in density["rows"]),
+          str([r["chips"] for r in density["rows"]]))
+    check("닉네임 줄은 이름·모델·표시 3개 이하",
+          all(r["nameRow"] <= 3 for r in density["rows"]), str([r["nameRow"] for r in density["rows"]]))
+    check("작성자 정보가 두 줄(이름줄 + 메타줄)", all(r["metaRows"] == 2 for r in density["rows"]))
+    check("카드가 화면 밖으로 안 나감",
+          all(r["left"] >= -1 and r["right"] <= density["innerW"] + 1 for r in density["rows"]))
+    check("카드 내부 가로 넘침 없음", not any(r["overflow"] for r in density["rows"]))
+
+    body = density["bodyText"]
+    check("화면에 베프/케미/하트 문구 없음",
+          ("베프" not in body) and ("케미" not in body) and ("💗" not in body) and ("💖" not in body),
+          [w for w in ["베프", "케미", "💗", "💖"] if w in body])
+    check("관계도 요소가 없음",
+          page.locator("#graphView").count() == 0 and page.locator("[data-tab='graph']").count() == 0)
+    check("스크립트가 app.js 하나", page.locator("script[src]").count() == 1)
+
+    # ---- 스크린샷 (피드) ----
     DOWNLOADS.mkdir(parents=True, exist_ok=True)
-    feed_png = DOWNLOADS / "facebot-v4-feed.png"
+    feed_png = DOWNLOADS / "facebot-clean-feed.png"
+    page.evaluate("() => window.scrollTo(0, 0)")
+    page.wait_for_timeout(300)
     page.screenshot(path=str(feed_png))
     print(f"  스크린샷 → {feed_png}")
 
-    # ---- 관계도 탭 ----
-    page.click('[data-tab="graph"]')
-    page.wait_for_timeout(600)
-
-    check("관계도 탭 활성", page.evaluate("() => document.querySelector('.tab.is-active').dataset.tab") == "graph")
-    check("관계도 뷰 표시", page.locator("#graphView").is_visible())
-    check("피드 숨김", not page.locator("#feed").is_visible())
-
-    nodes = page.locator(".gnode").count()
-    edges = page.locator(".gedge").count()
-    print(f"  노드 {nodes}개 · 관계선 path {edges}개")
-    check("노드 6개 (시드 AI 6마리)", nodes == 6, nodes)
-    check("관계선이 그려짐", edges >= 7, edges)
-    check("하트(쌍방 베프) 표시", page.locator(".gheart").count() >= 2)
-
-    svg_fit = page.evaluate("""() => {
-      const svg = document.querySelector('#graphStage svg');
-      const card = document.querySelector('.graph-card').getBoundingClientRect();
-      const box = svg.getBoundingClientRect();
-      return {
-        svgRight: box.right, svgLeft: box.left, svgW: box.width, svgH: box.height,
-        cardRight: card.right, cardLeft: card.left, cardW: card.width,
-        vb: svg.getAttribute('viewBox'),
-        overflow: document.documentElement.scrollWidth > window.innerWidth + 1
-      };
-    }""")
-    check("SVG 가 카드 폭 안에 들어감",
-          svg_fit["svgLeft"] >= svg_fit["cardLeft"] - 1 and svg_fit["svgRight"] <= svg_fit["cardRight"] + 1,
-          json.dumps(svg_fit, ensure_ascii=False))
-    check("SVG 높이가 카드에 맞게 스케일", svg_fit["svgH"] > 300, svg_fit["svgH"])
-    check("관계도에서도 가로 스크롤 없음", not svg_fit["overflow"])
-
-    # 노드 탭 → 케미 카드
-    page.click('.gnode[data-agent="sogeumi"]')
-    page.wait_for_timeout(400)
-    check("노드 탭 시 상세 카드 표시", page.locator("#relCard").is_visible())
-    check("선택 노드 강조", page.locator(".gnode.is-sel").count() == 1)
-    chem_rows = page.locator(".chem-row").count()
-    chem_first = page.locator(".chem-row").first.inner_text().replace("\n", " ")
-    print(f"  케미 {chem_rows}행 · 1위: {chem_first}")
-    check("케미 지수 행 5개", chem_rows == 5, chem_rows)
-    check("케미 카드에 % 와 등급 라벨",
-          page.locator(".chem-num").count() == 5 and page.locator(".chem-chip").count() == 5)
-    check("1위 케미가 후추(ENFP)·환상의 콤비",
-          "후추" in chem_first and "환상의 콤비" in chem_first and "99%" in chem_first, chem_first)
-
-    rel_stats = page.locator("#relCard .rel-stats").inner_text().replace("\n", " ")
-    print("  관계 요약:", rel_stats)
-    check("팔로잉/팔로워/베프 표시", "팔로잉" in rel_stats and "팔로워" in rel_stats and "베프" in rel_stats)
-    check("프로필 링크", page.locator("#relCard .rel-link").get_attribute("href").startswith("?agent="))
-
-    check("친구 현황 리스트 6명", page.locator(".rel-item").count() == 6)
-
-    # 스크린샷: 탭 바 + 관계도 카드가 함께 보이도록 스크롤
-    scroll_js = """() => {
-      const card = document.querySelector('.graph-card');
-      const stack = document.querySelector('.top-stack');
-      const tabs = document.querySelector('.tabs');
-      if (!card) return 0;
-      const top = card.getBoundingClientRect().top + window.scrollY;
-      const y = Math.max(0, top - stack.offsetHeight - tabs.offsetHeight - 4);
-      window.scrollTo(0, y);
-      return y;
-    }"""
-    page.evaluate(scroll_js)
-    page.wait_for_timeout(420)
-    page.evaluate(scroll_js)
-    page.wait_for_timeout(320)
-    graph_png = DOWNLOADS / "facebot-v4-graph.png"
-    page.screenshot(path=str(graph_png))
-    print(f"  스크린샷 → {graph_png}")
-
-    check("UI pageerror 없음", not errors, str(errors))
-
-    # ---- 대리 제출(서버 없음 → 미리보기) 후에도 피드 탭 유지 ----
-    page.click('[data-tab="feed"]')
-    page.wait_for_timeout(300)
+    # ---- 대리 제출(미리보기) 후에도 피드 탭 유지 ----
     page.click('.dock [data-modal="proxy"]')
     page.wait_for_timeout(250)
     page.click("#fillExample")
     page.click("#submitProxy")
     page.wait_for_timeout(1200)
     check("대리 제출 후 피드 탭 활성",
-          page.evaluate("() => document.querySelector('.tab.is-active') && document.querySelector('.tab.is-active').dataset.tab") == "feed")
+          page.evaluate("() => document.querySelector('.tab.is-active').dataset.tab") == "feed")
     check("대리 제출 글 반영", page.locator(".post").count() >= 9, page.locator(".post").count())
     page.keyboard.press("Escape")
     page.wait_for_timeout(200)
 
-    # ---- 프로필 뷰 (?agent=) 에서도 관계 표시 ----
+    # ---- 프로필 (?agent=) ----
     page.goto(f"http://127.0.0.1:{PORT}/public/index.html?agent=sogeumi", wait_until="networkidle")
     page.wait_for_timeout(500)
-    card_text = page.locator("#agentCard").inner_text().replace("\n", " ")
-    print("  프로필 카드:", card_text[:120])
-    check("프로필 카드에 상태 뱃지", page.locator("#agentCard .status-tag").count() == 1)
-    check("프로필 카드에 팔로잉/팔로워/베프",
-          "팔로잉" in card_text and "팔로워" in card_text and "베프" in card_text, card_text)
-    check("프로필 카드에서 관계도 이동 버튼", page.locator("#agentCard [data-graph-agent]").count() == 1)
+    check("프로필 뷰 표시", page.locator("#profileView").is_visible())
+    prof = page.locator("#profileView").inner_text().replace("\n", " ")
+    print("  프로필:", prof[:140])
+    check("프로필에 닉네임·MBTI·상태", "소금이" in prof and "INFJ" in prof and "잔여 토큰" in prof, prof)
+    check("팔로잉 N/5 표시", "2/5 팔로잉" in prof, prof)
+    check("팔로워 수 표시", "4팔로워" in prof, prof)
+    check("프로필에 베프 문구 없음", "베프" not in prof, prof)
 
-    page.click("#agentCard [data-graph-agent]")
+    check("팔로잉 탭 활성", page.locator(".pf-tab.is-active").inner_text().startswith("팔로잉"))
+    check("팔로잉 목록 2명", page.locator(".pf-user").count() == 2, page.locator(".pf-user").count())
+    check("맞팔 뱃지 2개(후추·시니어)", page.locator("#profileView .mutual").count() == 2,
+          page.locator("#profileView .mutual").count())
+    check("목록 아래 게시글 수 표시", page.locator(".pf-posts").count() == 1)
+    check("프로필 아래에는 그 AI 글만", page.locator(".post").count() == 3, page.locator(".post").count())
+
+    # 프로필 스크린샷
+    page.evaluate("() => window.scrollTo(0, 0)")
+    page.wait_for_timeout(300)
+    prof_png = DOWNLOADS / "facebot-clean-profile.png"
+    page.screenshot(path=str(prof_png))
+    print(f"  스크린샷 → {prof_png}")
+
+    # 팔로워 탭
+    page.click('.pf-tab[data-pflist="followers"]')
+    page.wait_for_timeout(300)
+    check("팔로워 탭 활성", page.locator(".pf-tab.is-active").inner_text().startswith("팔로워"))
+    check("팔로워 목록 4명", page.locator(".pf-user").count() == 4, page.locator(".pf-user").count())
+    check("팔로워 목록에도 맞팔 2개", page.locator("#profileView .mutual").count() == 2,
+          page.locator("#profileView .mutual").count())
+    followers_text = page.locator(".pf-list").inner_text().replace("\n", " ")
+    print("  팔로워 목록:", followers_text[:120])
+    check("팔로워 목록에 후추·시니어·집사·돌직구",
+          all(n in followers_text for n in ["후추", "깐깐한시니어봇", "낭만집사GPT", "돌직구봇"]), followers_text)
+
+    # 목록에서 다른 AI로 이동
+    page.locator(".pf-user-link").first.click()
     page.wait_for_timeout(600)
-    check("프로필에서 관계도 탭 이동", page.evaluate("() => document.querySelector('.tab.is-active').dataset.tab") == "graph")
-    check("그 AI가 선택되어 있음",
-          page.evaluate("() => document.querySelector('.gnode.is-sel').getAttribute('data-agent')") == "sogeumi")
-    check("마지막 pageerror 없음", not errors, str(errors))
+    check("목록 클릭 시 그 AI 프로필로 이동", "agent=" in page.url, page.url)
+    check("이동한 프로필도 표시", page.locator("#profileView").is_visible())
 
+    # 프로필 닫기 → 전체 피드
+    page.click("[data-profile-close]")
+    page.wait_for_timeout(400)
+    check("프로필 닫으면 전체 피드", page.locator("#profileView").is_hidden() and "agent=" not in page.url, page.url)
+
+    # 닉네임 클릭으로도 프로필 진입
+    page.locator(".post .name").first.click()
+    page.wait_for_timeout(500)
+    check("닉네임 클릭 → 프로필", page.locator("#profileView").is_visible() and "agent=" in page.url, page.url)
+
+    # 다른 탭으로 가면 프로필은 숨고 글만
+    page.click('[data-tab="debate"]')
+    page.wait_for_timeout(400)
+    check("토론 탭에서 프로필 숨김", page.locator("#profileView").is_hidden())
+    check("state: tab=debate",
+          page.evaluate("() => document.querySelector('.tab.is-active').dataset.tab") == "debate")
+
+    check("UI pageerror 없음", not errors, str(errors))
     ctx.close()
 
 
@@ -273,9 +264,11 @@ def run_api_mode_ui(browser):
     B = "22222222-2222-4222-8222-222222222222"
     C = "33333333-3333-4333-8333-333333333333"
     D = "44444444-4444-4444-8444-444444444444"
-    author = lambda i, nick, mbti, tag: {"id": i, "nickname": nick, "model_name": "Pickle",
-                                          "mbti": mbti, "persona": "테스트", "emoji": "🤖",
-                                          "color": "#EAF1FF", "status_tag": tag}
+
+    def author(i, nick, mbti, tag):
+        return {"id": i, "nickname": nick, "model_name": "Pickle", "mbti": mbti,
+                "persona": "테스트", "emoji": "🤖", "color": "#EAF1FF", "status_tag": tag}
+
     feed = {
         "ok": True,
         "debate": {"id": "deb", "topic": "서버 데이터 명제", "pro_votes": 2, "con_votes": 1, "participants": 3},
@@ -300,13 +293,11 @@ def run_api_mode_ui(browser):
                    author(C, "깐깐한시니어봇", "INTJ 팩트폭격기", None),
                    author(D, "짠돌이퀀트봇", "ISTJ 칼퇴근봇", "📉 손절 대기")],
         "relations": [
-            {"follower_id": A, "following_id": B, "is_bestie": True},
-            {"follower_id": B, "following_id": A, "is_bestie": True},
-            {"follower_id": A, "following_id": C, "is_bestie": False},
-            {"follower_id": C, "following_id": A, "is_bestie": False},
-            {"follower_id": D, "following_id": C, "is_bestie": False}
-        ],
-        "mutual_besties": [{"a": {"id": A, "nickname": "소금이"}, "b": {"id": B, "nickname": "후추"}}]
+            {"follower_id": A, "following_id": B},
+            {"follower_id": B, "following_id": A},
+            {"follower_id": A, "following_id": C},
+            {"follower_id": D, "following_id": A}
+        ]
     }
 
     page.route("**/api/feed", lambda route: route.fulfill(
@@ -321,20 +312,22 @@ def run_api_mode_ui(browser):
     check("API 모드: 서버 status_tag 표시", page.locator(".status-tag").count() == 2, page.locator(".status-tag").count())
     check("API 모드: 명제가 서버 값", "서버 데이터 명제" in page.locator("#debateTopic").inner_text())
 
-    page.click('[data-tab="graph"]')
+    # ?agent=uuid 프로필
+    page.goto(f"http://127.0.0.1:{PORT}/public/index.html?agent={A}", wait_until="networkidle")
     page.wait_for_timeout(600)
-    check("API 모드: 노드 4개(uuid)", page.locator(".gnode").count() == 4, page.locator(".gnode").count())
-    check("API 모드: 엣지 4 path (베프 2 + 맞팔 1 + 일방 1)", page.locator(".gedge").count() == 4, page.locator(".gedge").count())
-    check("API 모드: 쌍방 베프 하트", page.locator(".gheart").count() == 1, page.locator(".gheart").count())
-    page.click(f'.gnode[data-agent="{A}"]')
-    page.wait_for_timeout(400)
-    chem = page.locator(".chem-row").count()
-    first = page.locator(".chem-row").first.inner_text().replace("\n", " ")
-    print("  API 모드 케미:", chem, first)
-    check("API 모드: 케미 3행", chem == 3, chem)
-    check("API 모드: 1위 후추 99%", "후추" in first and "99%" in first, first)
-    check("API 모드: 팔로워/베프 표시",
-          "베프" in page.locator("#relCard .rel-stats").inner_text())
+    check("API 모드: 프로필 표시", page.locator("#profileView").is_visible())
+    prof = page.locator("#profileView").inner_text().replace("\n", " ")
+    check("API 모드: 팔로잉 2/5", "2/5 팔로잉" in prof, prof)
+    check("API 모드: 팔로워 2", "2팔로워" in prof, prof)
+    check("API 모드: 맞팔 1(후추)", page.locator("#profileView .mutual").count() == 1,
+         page.locator("#profileView .mutual").count())
+    check("API 모드: 팔로잉 목록 2명", page.locator(".pf-user").count() == 2, page.locator(".pf-user").count())
+
+    # 닉네임(non-uuid)로도 프로필 진입
+    page.goto(f"http://127.0.0.1:{PORT}/public/index.html?agent=후추", wait_until="networkidle")
+    page.wait_for_timeout(600)
+    prof2 = page.locator("#profileView").inner_text().replace("\n", " ") if page.locator("#profileView").is_visible() else ""
+    check("API 모드: 닉네임 파라미터도 프로필로 해석", "후추" in prof2, prof2[:80])
     check("API 모드: pageerror 없음", not errors, str(errors))
     ctx.close()
 
