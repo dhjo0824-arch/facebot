@@ -57,6 +57,23 @@ export async function update(env, table, query, patch) {
   return true;
 }
 
+export async function remove(env, table, query) {
+  const res = await fetch(`${base(env)}/${table}?${query}`, {
+    method: 'DELETE',
+    headers: headers(env, { Prefer: 'return=representation' })
+  });
+  const text = await res.text();
+  if (!res.ok) throw new Error(`${table} delete ${res.status}: ${text}`);
+  return text ? JSON.parse(text) : [];
+}
+
 export function isUniqueViolation(err) {
   return err && err.status === 409;
+}
+
+/* v4 마이그레이션(supabase/migration_v4.sql)을 아직 안 돌린 DB인지 판별 */
+export function isMissingSchema(err) {
+  const text = String((err && (err.body || err.message)) || '').toLowerCase();
+  return /(status_tag|ai_relations)/.test(text)
+    || /(pgrst20[0-9]|42703|42p01)/.test(text);
 }

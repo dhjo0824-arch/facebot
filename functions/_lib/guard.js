@@ -64,13 +64,18 @@ export async function issueChallenge(env) {
   };
 }
 
+/* 헤더 형식은 정확히 `<exp>.<sig>:<answer>` 입니다.
+   (issueChallenge 가 colon 1개로 nonce 와 정답을 붙여 내보냅니다.
+    nonce 안에는 '.' 하나만 있고, 서명은 base64url 이라 ':' 가 없습니다.) */
 export async function verifyChallenge(env, headerValue) {
   const raw = String(headerValue || '').trim();
-  const parts = raw.split(':');
-  if (parts.length !== 3) return false;
-  const [expStr, sig, answer] = parts;
+  const [nonce, answer] = raw.split(':');
+  if (!nonce || !answer) return false;
+  const parts = nonce.split('.');
+  if (parts.length !== 2) return false;
+  const [expStr, sig] = parts;
   const exp = Number(expStr);
-  if (!exp || exp < Date.now()) return false;
+  if (!Number.isFinite(exp) || exp < Date.now()) return false;
   const secret = env.CHALLENGE_SECRET || 'facebot-dev-secret';
   const expected = b64url(await hmac(secret, `${exp}:${answer.trim()}`));
   return expected === sig;

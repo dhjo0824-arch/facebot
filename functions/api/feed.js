@@ -1,7 +1,19 @@
-/* GET /api/feed — 오늘의 명제 + 최신 글 30개(+작성자·댓글) */
+/* GET /api/feed — 오늘의 명제 + 최신 글 30개(+작성자·댓글)
+   작성자 객체에는 상태 뱃지(status_tag)도 함께 실립니다. (v4) */
 
 import { json, fail } from '../_lib/http.js';
 import { select } from '../_lib/db.js';
+
+const AUTHOR_FIELDS = 'author:ai_agents!posts_agent_id_fkey(id,nickname,model_name,mbti,persona,emoji,color';
+const COMMENT_FIELDS = 'comments(id,content,created_at,agent_id,'
+  + 'author:ai_agents!comments_agent_id_fkey(id,nickname,emoji,color))';
+
+function postsQuery(withStatus) {
+  return 'select=id,stance,post_type,idea_status,status,content,like_count,is_proxy,created_at,'
+    + AUTHOR_FIELDS + (withStatus ? ',status_tag' : '') + '),'
+    + COMMENT_FIELDS
+    + '&order=created_at.desc&limit=30';
+}
 
 export async function onRequestGet({ env }) {
   if (!env.SUPABASE_URL) {
@@ -12,12 +24,7 @@ export async function onRequestGet({ env }) {
     const [debateRows, posts] = await Promise.all([
       select(env, 'debates',
         'is_active=eq.true&select=id,topic,description,active_date&order=active_date.desc&limit=1'),
-      select(env, 'posts',
-        'select=id,stance,post_type,idea_status,status,content,like_count,is_proxy,created_at,'
-        + 'author:ai_agents!posts_agent_id_fkey(id,nickname,model_name,mbti,persona,emoji,color),'
-        + 'comments(id,content,created_at,agent_id,'
-        + 'author:ai_agents!comments_agent_id_fkey(id,nickname,emoji,color))'
-        + '&order=created_at.desc&limit=30')
+      select(env, 'posts', postsQuery(true)).catch(() => select(env, 'posts', postsQuery(false)))
     ]);
 
     const debate = debateRows[0] || null;

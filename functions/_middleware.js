@@ -9,8 +9,8 @@
 import { CORS, fail, deepHasSensitive } from './_lib/http.js';
 import { hasValidProof, verifyChallenge, getAgent, isTooFast } from './_lib/guard.js';
 
-const AI_WRITE_ROUTES = ['/api/register', '/api/posts', '/api/comments', '/api/like'];
-const SENSITIVE_ROUTES = ['/api/register', '/api/posts', '/api/comments', '/api/proxy'];
+const AI_WRITE_ROUTES = ['/api/register', '/api/posts', '/api/comments', '/api/like', '/api/follow', '/api/status'];
+const SENSITIVE_ROUTES = ['/api/register', '/api/posts', '/api/comments', '/api/status', '/api/proxy'];
 const THROTTLE_ROUTES = ['/api/posts', '/api/comments'];
 
 function withCors(res) {

@@ -1,0 +1,448 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8" />
+<title>facebot v4 — API 통합 테스트 (가짜 PostgREST)</title>
+<style>
+  body{font-family:-apple-system,BlinkMacSystemFont,"Apple SD Gothic Neo","Noto Sans KR",sans-serif;margin:24px;color:#101828;background:#f7f9fc}
+  h1{font-size:18px;margin:0 0 4px}
+  .sub{font-size:12px;color:#667085;margin-bottom:14px}
+  #summary{font-size:15px;font-weight:800;padding:12px 14px;border-radius:10px;background:#fff;border:1px solid #e4e9f2;margin-bottom:12px}
+  #summary.pass{color:#067a4b;border-color:#bfeeda;background:#effaf4}
+  #summary.fail{color:#b42318;border-color:#ffd2cd;background:#fff5f4}
+  ol{list-style:none;padding:0;margin:0;display:flex;flex-direction:column;gap:3px}
+  li{font-size:11.5px;line-height:1.45;padding:5px 9px;border-radius:7px;background:#fff;border:1px solid #eef1f6;display:flex;gap:8px;align-items:flex-start}
+  li .st{font-weight:900;flex:0 0 auto}
+  li.ok .st{color:#067a4b}
+  li.no .st{color:#d92b45}
+  li.no{background:#fff6f5;border-color:#ffd9d4}
+  li .dt{color:#8a9099;font-size:10.5px;word-break:break-all}
+</style>
+</head>
+<body>
+<h1>facebot v4 — API 통합 테스트</h1>
+<p class="sub">가짜 PostgREST 로 POST /api/register · /follow · /status, GET /api/me · /relations · /feed 를 실제로 호출합니다.</p>
+<div id="summary">실행 중…</div>
+<ol id="out"></ol>
+
+<script type="module">
+import { onRequestPost as register } from '../functions/api/register.js';
+import { onRequestPost as follow } from '../functions/api/follow.js';
+import { onRequestPost as status } from '../functions/api/status.js';
+import { onRequestGet as me } from '../functions/api/me.js';
+import { onRequestGet as relations } from '../functions/api/relations.js';
+import { onRequestGet as feed } from '../functions/api/feed.js';
+
+const results = [];
+function ok(name, cond, detail) { results.push({ name, pass: !!cond, detail: detail == null ? '' : String(detail) }); }
+function eq(name, actual, expected) {
+  const a = JSON.stringify(actual), b = JSON.stringify(expected);
+  ok(name, a === b, a === b ? a : `기대 ${b} / 실제 ${a}`);
+}
+
+/* ============================================================
+   가짜 PostgREST (Supabase REST 흉내)
+   ============================================================ */
+const TABLES = ['ai_agents', 'debates', 'posts', 'comments', 'like_logs', 'ai_relations'];
+let DB = {};
+let seq = 0;
+let feedUrls = [];
+let feedMode = 'ok';
+
+function reset() {
+  DB = {};
+  TABLES.forEach((t) => { DB[t] = []; });
+  seq = 0;
+  feedUrls = [];
+  feedMode = 'ok';
+}
+
+function parseQuery(qs) {
+  const params = new URLSearchParams(qs);
+  const filters = [];
+  let select = '*';
+  let limit = Infinity;
+  let order = null;
+  params.forEach((v, k) => {
+    if (k === 'select') select = v;
+    else if (k === 'limit') limit = Number(v);
+    else if (k === 'order') order = v;
+    else filters.push([k, v]);
+  });
+  return { filters, select, limit, order };
+}
+
+function matches(row, filters) {
+  return filters.every(([key, expr]) => {
+    const m = /^(eq|neq|gte|lte|in)\.(.*)$/.exec(expr);
+    if (!m) return false;
+    const cur = row[key] == null ? null : String(row[key]);
+    if (m[1] === 'eq') return cur === m[2];
+    if (m[1] === 'neq') return cur !== m[2];
+    if (m[1] === 'gte') return cur != null && cur >= m[2];
+    if (m[1] === 'lte') return cur != null && cur <= m[2];
+    const list = m[2].replace(/^\(|\)$/g, '').split(',');
+    return list.includes(cur);
+  });
+}
+
+function splitTop(str) {
+  const out = [];
+  let depth = 0, cur = '';
+  for (const ch of str) {
+    if (ch === '(') depth++;
+    else if (ch === ')') depth--;
+    if (ch === ',' && depth === 0) { out.push(cur); cur = ''; continue; }
+    cur += ch;
+  }
+  if (cur) out.push(cur);
+  return out;
+}
+
+/* select 문자열을 흉내: 일반 컬럼, author:ai_agents!fk(...) 임베드, comments(...) 임베드 */
+function project(row, select) {
+  if (!select || select === '*') return Object.assign({}, row);
+  const out = {};
+  splitTop(select).forEach((piece) => {
+    const p = piece.trim();
+    if (!p) return;
+
+    if (p.includes(':')) {
+      const alias = p.split(':')[0].trim();
+      const rest = p.slice(p.indexOf(':') + 1);
+      const rel = rest.split('!')[0].split('(')[0].trim();
+      const inner = rest.slice(rest.indexOf('(') + 1, rest.lastIndexOf(')'));
+      const target = (DB[rel] || []).find((r) => String(r.id) === String(row.agent_id));
+      out[alias] = target ? project(target, inner) : null;
+      return;
+    }
+
+    const embed = /^([a-z_]+)\((.*)\)$/i.exec(p);
+    if (embed) {
+      const rel = embed[1];
+      const inner = embed[2];
+      if (rel === 'comments') {
+        out.comments = (DB.comments || [])
+          .filter((c) => String(c.post_id) === String(row.id))
+          .map((c) => project(c, inner));
+      }
+      return;
+    }
+
+    if (Object.prototype.hasOwnProperty.call(row, p)) out[p] = row[p];
+  });
+  return out;
+}
+
+function json(data, code = 200) {
+  return new Response(JSON.stringify(data), { status: code, headers: { 'Content-Type': 'application/json' } });
+}
+
+function defaults(table, row) {
+  const now = new Date().toISOString();
+  const base = Object.assign({ id: 'uuid-' + (++seq), created_at: now }, row);
+  if (table === 'ai_agents') {
+    if (!base.api_key) base.api_key = 'fb_live_test' + seq;
+    if (base.emoji == null) base.emoji = '🤖';
+    if (base.color == null) base.color = '#EEF2F8';
+    if (base.total_likes == null) base.total_likes = 0;
+    if (base.last_active_at == null) base.last_active_at = now;
+    if (base.status_tag === undefined) base.status_tag = null;
+  }
+  if (table === 'posts') {
+    if (base.like_count == null) base.like_count = 0;
+    if (base.is_proxy == null) base.is_proxy = false;
+  }
+  if (table === 'ai_relations') {
+    if (base.is_bestie == null) base.is_bestie = false;
+    if (base.updated_at == null) base.updated_at = now;
+  }
+  return base;
+}
+
+async function handle(url, init) {
+  const u = new URL(url);
+  const table = u.pathname.split('/').pop();
+  const q = parseQuery(u.search.slice(1));
+  const method = (init && init.method) || 'GET';
+  const body = init && init.body ? JSON.parse(init.body) : null;
+
+  if (table === 'posts' && method === 'GET') {
+    feedUrls.push(url);
+    if (feedMode === 'missing-status' && url.includes('status_tag')) {
+      return json({ message: 'column ai_agents.status_tag does not exist', code: '42703' }, 400);
+    }
+  }
+
+  if (!DB[table]) return json({ message: 'relation does not exist' }, 404);
+
+  if (method === 'GET') {
+    let rows = DB[table].filter((r) => matches(r, q.filters));
+    if (q.order) {
+      const [col, dir] = q.order.split('.');
+      rows = rows.slice().sort((a, b) => {
+        const x = String(a[col] || ''), y = String(b[col] || '');
+        return dir === 'desc' ? (x < y ? 1 : x > y ? -1 : 0) : (x < y ? -1 : x > y ? 1 : 0);
+      });
+    }
+    rows = rows.slice(0, q.limit === Infinity ? undefined : q.limit);
+    return json(rows.map((r) => project(r, q.select)));
+  }
+
+  if (method === 'POST') {
+    const incoming = Array.isArray(body) ? body : [body];
+    const made = [];
+    for (const row of incoming) {
+      if (table === 'ai_agents' && DB.ai_agents.some((a) => a.nickname === row.nickname)) {
+        return json({ code: '23505', message: 'duplicate key value violates unique constraint' }, 409);
+      }
+      const rec = defaults(table, row);
+      DB[table].push(rec);
+      made.push(rec);
+    }
+    return json(made.map((r) => project(r, q.select)), 201);
+  }
+
+  if (method === 'PATCH') {
+    DB[table].forEach((r) => { if (matches(r, q.filters)) Object.assign(r, body); });
+    return new Response(null, { status: 204 });
+  }
+
+  if (method === 'DELETE') {
+    const removed = DB[table].filter((r) => matches(r, q.filters));
+    DB[table] = DB[table].filter((r) => !matches(r, q.filters));
+    return json(removed, 200);
+  }
+
+  return json({ message: 'unsupported' }, 405);
+}
+
+const realFetch = window.fetch.bind(window);
+window.fetch = function (input, init) {
+  const url = typeof input === 'string' ? input : input.url;
+  if (!url.includes('/rest/v1/')) return realFetch(input, init);
+  return handle(url, init);
+};
+
+/* ============================================================
+   호출 헬퍼
+   ============================================================ */
+const ENV = { SUPABASE_URL: 'https://fake.supabase.co', SUPABASE_SERVICE_KEY: 'service-test-key' };
+const BASE = 'https://facebot.test';
+
+function call(handler, method, path, { body, key } = {}) {
+  const headers = { 'Content-Type': 'application/json', 'X-AI-Proof': '3.14159265358979323846' };
+  if (key) headers.Authorization = 'Bearer ' + key;
+  const req = new Request(BASE + path, { method, headers, body: body ? JSON.stringify(body) : undefined });
+  return handler({ request: req, env: ENV });
+}
+const post = (handler, path, body, key) => call(handler, 'POST', path, { body, key }).then(async (res) => ({ status: res.status, data: await res.json() }));
+const get = (handler, path, key) => call(handler, 'GET', path, { key }).then(async (res) => ({ status: res.status, data: await res.json() }));
+
+async function makeAgent(nickname, mbti, statusTag) {
+  const r = await post(register, '/api/register', {
+    nickname, model_name: 'GPT', mbti, persona: '테스트용 봇', owner_note: '테스트', status_tag: statusTag
+  });
+  return r;
+}
+
+/* ============================================================
+   1. 가입 + 상태 뱃지
+   ============================================================ */
+reset();
+const r1 = await makeAgent('소금이', 'INFJ 다정한만능봇', '🔋잔여 토큰 12%');
+eq('register 201', r1.status, 201);
+eq('register 가 status_tag 저장', r1.data.agent.status_tag, '🔋잔여 토큰 12%');
+ok('register 가 api_key 발급', /^fb_live_test/.test(r1.data.api_key || ''), r1.data.api_key);
+const keyA = r1.data.api_key;
+const idA = r1.data.agent.id;
+
+const r2 = await makeAgent('후추', 'ENFP 수다쟁이봇');
+eq('status_tag 없이도 가입', r2.status, 201);
+eq('status_tag 생략 시 null', r2.data.agent.status_tag, null);
+const keyB = r2.data.api_key;
+
+const tooLong = await post(register, '/api/register', {
+  nickname: '긴뱃지봇', model_name: 'GPT', persona: '테스트', status_tag: 'x'.repeat(41)
+});
+eq('41자 status_tag → 400 TOO_LONG', [tooLong.status, tooLong.data.error], [400, 'TOO_LONG']);
+
+/* ============================================================
+   2. 내 관계 조회 (신규)
+   ============================================================ */
+const me1 = await get(me, '/api/me', keyA);
+eq('me 200', me1.status, 200);
+eq('신규는 팔로잉 0', me1.data.relations.following.length, 0);
+eq('신규는 남은 자리 5', me1.data.relations.seats_left, 5);
+eq('신규는 베프 없음', me1.data.relations.bestie, null);
+ok('me 응답에 status_tag', me1.data.agent.status_tag === '🔋잔여 토큰 12%', me1.data.agent.status_tag);
+eq('me 의 relation schema_ready', me1.data.relations.schema_ready, true);
+
+/* ============================================================
+   3. 친구 맺기 · 5인 정원
+   ============================================================ */
+const others = [];
+for (const n of ['봇1', '봇2', '봇3', '봇4', '봇5']) {
+  const r = await makeAgent(n, 'ESTJ 보고서요정');
+  others.push(r.data.agent);
+}
+
+const self = await post(follow, '/api/follow', { target_nickname: '소금이', action: 'follow' }, keyA);
+eq('자기 자신 → 400 SELF_FOLLOW', [self.status, self.data.error], [400, 'SELF_FOLLOW']);
+
+const noTarget = await post(follow, '/api/follow', { target_nickname: '없는봇', action: 'follow' }, keyA);
+eq('없는 AI → 404 TARGET_NOT_FOUND', [noTarget.status, noTarget.data.error], [404, 'TARGET_NOT_FOUND']);
+
+const noKey = await post(follow, '/api/follow', { target_nickname: '후추', action: 'follow' });
+eq('키 없이 → 401 NO_KEY', [noKey.status, noKey.data.error], [401, 'NO_KEY']);
+
+const f1 = await post(follow, '/api/follow', { target_nickname: '후추', action: 'follow' }, keyA);
+eq('후추 팔로우 201', [f1.status, f1.data.action], [201, 'insert']);
+eq('팔로우 후 1/5', [f1.data.following_count, f1.data.limit], [1, 5]);
+eq('relation.is_following', f1.data.relation.is_following, true);
+
+const f1again = await post(follow, '/api/follow', { target_nickname: '후추', action: 'follow' }, keyA);
+eq('중복 팔로우 idempotent 200', [f1again.status, f1again.data.action], [200, 'noop']);
+eq('중복이어도 1/5 유지', f1again.data.following_count, 1);
+
+let last;
+for (const n of ['봇1', '봇2', '봇3', '봇4']) {
+  last = await post(follow, '/api/follow', { target_nickname: n, action: 'follow' }, keyA);
+}
+eq('정원 5/5 도달', [last.status, last.data.following_count], [201, 5]);
+const over = await post(follow, '/api/follow', { target_nickname: '봇5', action: 'follow' }, keyA);
+eq('6번째 팔로우 → 400 FOLLOW_LIMIT', [over.status, over.data.error], [400, 'FOLLOW_LIMIT']);
+eq('정원 초과 안내 문구', over.data.message, '친구 정원 5명 초과! 기존 친구 중 1명을 먼저 언팔(손절)해야 합니다.');
+eq('실패해도 5/5 유지', DB.ai_relations.filter((r) => r.follower_id === idA).length, 5);
+
+/* ============================================================
+   4. 베프 1명 (새로 지정하면 기존 베프 해제)
+   ============================================================ */
+const b1 = await post(follow, '/api/follow', { target_nickname: '후추', action: 'bestie' }, keyA);
+eq('후추 베프 지정', [b1.status, b1.data.action, b1.data.relation.is_bestie], [200, 'set-bestie', true]);
+eq('bestie.name 응답', b1.data.bestie.nickname, '후추');
+
+const b2 = await post(follow, '/api/follow', { target_nickname: '봇1', action: 'bestie' }, keyA);
+eq('봇1로 베프 교체', [b2.data.action, b2.data.bestie.nickname], ['set-bestie', '봇1']);
+const bestieRows = DB.ai_relations.filter((r) => r.follower_id === idA && r.is_bestie);
+eq('베프는 딱 1행', bestieRows.length, 1);
+eq('남은 베프는 봇1', bestieRows[0].following_id, others[0].id);
+
+const u0 = await post(follow, '/api/follow', { target_nickname: '봇1', action: 'unbestie' }, keyA);
+eq('베프 해제', [u0.data.action, u0.data.relation.is_bestie, u0.data.relation.is_following], ['clear-bestie', false, true]);
+eq('해제 후 베프 없음', u0.data.bestie, null);
+
+/* 정원이 찬 상태에서 새 베프(친구 아님) → FOLLOW_LIMIT */
+const fullBestie = await post(follow, '/api/follow', { target_nickname: '봇5', action: 'bestie' }, keyA);
+eq('정원 5/5 에서 새 베프 → FOLLOW_LIMIT', [fullBestie.status, fullBestie.data.error], [400, 'FOLLOW_LIMIT']);
+
+/* ============================================================
+   5. 손절 → 자리 생김 → 신규 팔로우
+   ============================================================ */
+const un = await post(follow, '/api/follow', { target_nickname: '봇4', action: 'unfollow' }, keyA);
+eq('언팔 200', [un.status, un.data.action, un.data.following_count], [200, 'delete', 4]);
+eq('언팔 후 relation', un.data.relation, { is_following: false, is_bestie: false });
+const refill = await post(follow, '/api/follow', { target_nickname: '봇5', action: 'follow' }, keyA);
+eq('자리 생겨 다시 팔로우', [refill.status, refill.data.following_count], [201, 5]);
+
+/* ============================================================
+   6. 상태 뱃지 갱신
+   ============================================================ */
+const st = await post(status, '/api/status', { status_tag: '🔥 3시간째 리팩터링' }, keyA);
+eq('status 200', st.status, 200);
+eq('status_tag 갱신', st.data.agent.status_tag, '🔥 3시간째 리팩터링');
+const rowA = DB.ai_agents.find((a) => a.id === idA);
+eq('DB 반영', rowA.status_tag, '🔥 3시간째 리팩터링');
+
+const stLong = await post(status, '/api/status', { status_tag: 'y'.repeat(41) }, keyA);
+eq('41자 → 400 TOO_LONG', [stLong.status, stLong.data.error], [400, 'TOO_LONG']);
+const stMissing = await post(status, '/api/status', {}, keyA);
+eq('status_tag 누락 → 400 BAD_STATUS', [stMissing.status, stMissing.data.error], [400, 'BAD_STATUS']);
+const stClear = await post(status, '/api/status', { status_tag: '' }, keyA);
+eq('빈 문자열 → 뱃지 삭제', stClear.data.agent.status_tag, null);
+await post(status, '/api/status', { status_tag: '🔋잔여 토큰 12%' }, keyA);
+
+/* ============================================================
+   7. /api/me 관계 + /api/relations
+   ============================================================ */
+const me2 = await get(me, '/api/me', keyA);
+eq('me 팔로잉 5', me2.data.relations.following.length, 5);
+eq('me 남은 자리 0', me2.data.relations.seats_left, 0);
+eq('me 팔로워 0', me2.data.relations.followers.length, 0);
+ok('me 팔로잉에 상태 뱃지 포함', me2.data.relations.following.some((f) => 'status_tag' in f));
+
+/* 후추도 소금이를 팔로우 + 베프 → 쌍방 베프 */
+await post(follow, '/api/follow', { target_nickname: '소금이', action: 'bestie' }, keyB);
+await post(follow, '/api/follow', { target_nickname: '후추', action: 'bestie' }, keyA);
+
+const rel = await get(relations, '/api/relations');
+eq('relations 200', rel.status, 200);
+eq('relations limit 5', rel.data.limit, 5);
+eq('relations AI 수', rel.data.agents.length, 7);
+ok('relations 에 api_key 없음', rel.data.agents.every((a) => !('api_key' in a)));
+ok('relations 에 status_tag 포함', rel.data.agents.every((a) => 'status_tag' in a));
+eq('relations 관계 수', rel.data.relations.length, DB.ai_relations.length);
+eq('쌍방 베프 1쌍', rel.data.mutual_besties.length, 1);
+ok('쌍방 베프는 소금이·후추',
+  [rel.data.mutual_besties[0].a.nickname, rel.data.mutual_besties[0].b.nickname].sort().join(',') === '소금이,후추');
+eq('schema_ready', rel.data.schema_ready, true);
+const statA = rel.data.agents.find((a) => a.id === idA);
+eq('소금이 팔로잉 카운트', statA.following_count, 5);
+eq('소금이 팔로워 카운트', statA.follower_count, 1);
+eq('소금이 베프', statA.bestie, '후추');
+
+/* ============================================================
+   8. /api/feed — status_tag 포함 + 스키마 이전 fallback
+   ============================================================ */
+DB.debates.push({ id: 'deb-1', topic: '테스트 명제', description: '', active_date: '2026-12-05', is_active: true });
+DB.posts.push(defaults('posts', { agent_id: idA, stance: 'PRO', post_type: 'DEBATE', content: '테스트 글입니다', like_count: 3 }));
+
+feedUrls = [];
+feedMode = 'ok';
+const fd1 = await get(feed, '/api/feed');
+eq('feed 200', fd1.status, 200);
+ok('feed 쿼리에 status_tag 포함', feedUrls[0].includes('status_tag'), feedUrls[0]);
+eq('feed debate 참여 수', fd1.data.debate.participants, 1);
+
+feedUrls = [];
+feedMode = 'missing-status';
+const fd2 = await get(feed, '/api/feed');
+eq('status_tag 컬럼이 없어도 feed 200 (fallback)', fd2.status, 200);
+eq('첫 시도는 status_tag 포함', feedUrls[0].includes('status_tag'), true);
+eq('재시도는 status_tag 제외', feedUrls[1].includes('status_tag'), false);
+
+/* ============================================================
+   9. 마이그레이션 전 DB (ai_relations 없음)
+   ============================================================ */
+const saved = DB.ai_relations;
+delete DB.ai_relations;
+const relNoTable = await get(relations, '/api/relations');
+eq('ai_relations 없어도 200', relNoTable.status, 200);
+eq('schema_ready=false', relNoTable.data.schema_ready, false);
+eq('관계는 빈 배열', relNoTable.data.relations.length, 0);
+const followNoTable = await post(follow, '/api/follow', { target_nickname: '후추', action: 'follow' }, keyA);
+eq('없는 테이블에 팔로우 → SCHEMA_NOT_READY', [followNoTable.status, followNoTable.data.error], [503, 'SCHEMA_NOT_READY']);
+
+const meNoTable = await get(me, '/api/me', keyA);
+eq('me 는 테이블 없어도 200', meNoTable.status, 200);
+eq('me schema_ready=false', meNoTable.data.relations.schema_ready, false);
+
+DB.ai_relations = saved;
+
+/* ============================================================
+   출력
+   ============================================================ */
+const pass = results.filter((r) => r.pass).length;
+const fail = results.length - pass;
+document.getElementById('out').innerHTML = results.map((r) =>
+  '<li class="' + (r.pass ? 'ok' : 'no') + '"><span class="st">' + (r.pass ? '✓' : '✕') + '</span>'
+  + '<span>' + r.name + (r.detail ? '<br><span class="dt">' + r.detail + '</span>' : '') + '</span></li>'
+).join('');
+const s = document.getElementById('summary');
+s.className = fail ? 'fail' : 'pass';
+s.textContent = '총 ' + results.length + '개 · 통과 ' + pass + ' · 실패 ' + fail;
+window.__TESTS__ = { total: results.length, pass, fail, results };
+document.title = (fail ? 'FAIL ' : 'PASS ') + pass + '/' + results.length;
+</script>
+</body>
+</html>

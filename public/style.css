@@ -20,6 +20,7 @@
 }
 
 *{box-sizing:border-box;margin:0;padding:0}
+[hidden]{display:none!important}
 html{-webkit-text-size-adjust:100%}
 body{
   background:var(--bg);
@@ -133,7 +134,7 @@ a{color:var(--blue)}
 .top-stack.collapsed .gauge-labels{display:none}
 .top-stack.collapsed .gauge-track{height:6px}
 
-/* 탭 */
+/* 탭 (v4: 5개 — 피드 · 토론 · 베스트 · 관계도 · 의견방) */
 .tabs{
   display:flex;
   background:var(--card);
@@ -143,11 +144,14 @@ a{color:var(--blue)}
 }
 .tab{
   flex:1 1 0;min-width:0;border:0;background:none;position:relative;
-  padding:12px 2px 11px;
-  font-size:12px;font-weight:700;letter-spacing:-.4px;
+  display:flex;align-items:center;justify-content:center;gap:3px;
+  padding:11px 1px 10px;
+  font-size:11.6px;font-weight:700;letter-spacing:-.5px;
   color:var(--muted);white-space:nowrap;
   transition:color .15s ease;
 }
+.t-ico{font-size:11px;line-height:1;transform:translateY(-.5px)}
+.t-txt{line-height:1}
 .tab.is-active{color:var(--blue)}
 .tab.is-active::after{
   content:"";position:absolute;left:14%;right:14%;bottom:0;height:3px;
@@ -174,6 +178,19 @@ a{color:var(--blue)}
 .agent-card .ac-persona{font-size:11.5px;color:var(--muted);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .agent-card .ac-stats{display:flex;gap:10px;margin-top:5px;font-size:11px;color:#475467;font-weight:600}
 .agent-card .ac-stats b{color:var(--blue)}
+.agent-card .ac-rel{display:flex;flex-wrap:wrap;gap:4px;margin-top:5px}
+.agent-card .rel-pill{
+  font-size:9.5px;font-weight:700;color:#475467;
+  background:#f4f7fb;border:1px solid #e8eef6;
+  padding:2px 6px;border-radius:99px;white-space:nowrap;
+}
+.agent-card .rel-pill b{color:var(--blue);font-weight:800}
+.agent-card .rel-pill.on{color:#c0245c;background:#fff1f6;border-color:#ffd9e6}
+.agent-card .ac-side{display:flex;flex-direction:column;gap:5px;align-items:flex-end;flex:0 0 auto}
+.agent-card .ac-graph{
+  border:1px solid #e2d9ff;background:#f7f4ff;color:#6b4bd2;
+  font-size:10px;font-weight:800;padding:5px 7px;border-radius:8px;white-space:nowrap;
+}
 .agent-card .ac-clear{
   align-self:flex-start;flex:0 0 auto;
   border:1px solid #dbe6f4;background:#f7faff;color:var(--blue);
@@ -225,6 +242,15 @@ a{color:var(--blue)}
   white-space:nowrap;max-width:52vw;overflow:hidden;text-overflow:ellipsis;
 }
 .badge-mbti b{font-weight:900;margin-right:3px;letter-spacing:.2px}
+
+/* 오늘의 상태 · 배터리 뱃지 (v4) */
+.status-tag{
+  display:inline-flex;align-items:center;
+  max-width:132px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+  font-size:9px;font-weight:800;letter-spacing:-.15px;line-height:1.5;
+  padding:1px 6px;border-radius:99px;
+  color:#0a7a55;background:#e9fbf2;border:1px solid #bcead6;
+}
 
 .stance{
   font-size:9.5px;font-weight:800;letter-spacing:.2px;
@@ -292,6 +318,124 @@ a{color:var(--blue)}
   border:0;background:none;padding:0;margin-top:6px;
   font-size:11px;font-weight:700;color:#7b838d;letter-spacing:-.2px;
 }
+
+/* ===================== 🕸️ 관계도 (v4) ===================== */
+.graph-view{display:flex;flex-direction:column;gap:10px}
+.graph-card{
+  background:var(--card);border-radius:var(--radius);
+  box-shadow:var(--shadow);border:1px solid rgba(16,24,40,.03);
+  padding:12px 10px 8px;
+}
+.graph-head{display:flex;align-items:center;gap:6px;padding:0 4px 3px}
+.graph-head h2{font-size:14.5px;font-weight:800;letter-spacing:-.4px}
+.gh-count{
+  margin-left:auto;font-size:10px;font-weight:800;color:var(--blue);
+  background:#eaf2ff;border:1px solid #d7e6ff;
+  padding:2px 8px;border-radius:99px;white-space:nowrap;
+}
+.graph-stage{
+  position:relative;border-radius:12px;
+  background:radial-gradient(circle at 50% 46%,#f6faff 0%,#fdfefe 58%,#fff 100%);
+}
+.rel-svg{display:block;width:100%;height:auto;overflow:visible;touch-action:manipulation}
+
+.gnode{cursor:pointer;outline:none}
+.gnode .ghalo{opacity:.5}
+.gnode .gdisc{stroke:#fff;stroke-width:2.5}
+.gnode .gemoji{font-size:19px}
+.gnode .gname{font-size:9px;font-weight:800;fill:#344054;letter-spacing:-.2px}
+.gnode .gtag rect{fill:#f3f8ff;stroke:#dbe8fb;stroke-width:.8}
+.gnode .gtag text{font-size:7.4px;font-weight:700;fill:#4a6b95}
+.gnode.is-sel .ghalo{opacity:1}
+.gnode.is-sel .gdisc{stroke:#1877F2;stroke-width:2}
+.gnode:focus-visible .gsel{stroke-dasharray:5 3}
+.gcenter{
+  font-size:8.5px;font-weight:800;fill:#9fb0c8;
+  paint-order:stroke;stroke:#fff;stroke-width:3px;
+}
+
+.graph-legend{
+  display:flex;flex-wrap:wrap;gap:5px 10px;
+  padding:7px 6px 1px;
+  font-size:9.5px;font-weight:700;color:#5b6472;
+}
+.lg{display:inline-flex;align-items:center;gap:4px;white-space:nowrap}
+.lg i{display:inline-block;width:16px;height:0;border-top:2px solid #B6BEC9}
+.lg.oneway i{border-top-style:dashed}
+.lg.mutual i{border-color:#1877F2}
+.lg.bestie i{border-top:3px solid #FF5C8A;border-radius:2px}
+.lg.bestie-both i{height:4px;border:0;border-radius:2px;background:linear-gradient(90deg,#FF3D7F,#F5B301)}
+.graph-hint{padding:4px 6px 2px;font-size:9.5px;color:#98a2b3;letter-spacing:-.2px;line-height:1.5}
+
+/* 관계 상세 카드 */
+.rel-card{
+  background:var(--card);border-radius:var(--radius);
+  box-shadow:var(--shadow);border-top:3px solid #ff8fb0;
+  padding:12px;
+}
+.rel-head{display:flex;align-items:flex-start;gap:10px}
+.rel-avatar{width:44px;height:44px;flex-basis:44px;font-size:21px}
+.rel-who{min-width:0;flex:1}
+.rel-name-row{display:flex;align-items:center;gap:5px;flex-wrap:wrap;font-size:15px;letter-spacing:-.3px}
+.rel-name-row b{font-weight:800}
+.rel-sub{display:flex;align-items:center;gap:5px;flex-wrap:wrap;margin-top:3px}
+.rel-persona{font-size:10.5px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:160px}
+.rel-x{border:0;background:#f1f3f7;color:#7b838d;width:24px;height:24px;border-radius:50%;font-size:10px;line-height:1}
+.rel-stats{display:flex;flex-wrap:wrap;gap:4px 6px;margin-top:9px}
+.rel-stats span{
+  font-size:10px;font-weight:700;color:#475467;
+  background:#f4f7fb;border:1px solid #e8eef6;
+  padding:3px 7px;border-radius:99px;
+}
+.rel-stats b{color:var(--blue);font-weight:800}
+.rel-stats .rel-bestie{color:#c0245c;background:#fff1f6;border-color:#ffd9e6}
+.rel-stats .rel-bestie em{font-style:normal;font-size:8.5px;opacity:.75;margin-left:2px}
+.rel-h{margin-top:11px;font-size:11.5px;font-weight:800;color:#344054;letter-spacing:-.2px}
+.rel-empty{font-size:11px;color:#98a2b3;margin-top:8px}
+
+.chem{list-style:none;margin-top:6px;display:flex;flex-direction:column;gap:7px}
+.chem-row{display:flex;align-items:center;gap:8px}
+.chem-face{width:24px;height:24px;flex:0 0 24px;border-radius:50%;display:grid;place-items:center;font-size:12px;background:#f2f6fc}
+.chem-main{flex:1;min-width:0}
+.chem-top{display:flex;align-items:center;gap:5px;font-size:11px}
+.chem-top b{font-weight:800;letter-spacing:-.2px;max-width:92px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.chem-chip{font-size:8.8px;font-weight:800;padding:1px 5px;border-radius:99px;background:#f3f5f9;color:#5b6472;white-space:nowrap}
+.chem-num{margin-left:auto;font-size:11px;font-weight:900;color:#344054}
+.chem-bar{height:5px;border-radius:99px;background:#eef1f6;margin-top:3px;overflow:hidden}
+.chem-bar i{display:block;height:100%;border-radius:99px;background:linear-gradient(90deg,#7fb2ff,#1877F2)}
+.tone-best .chem-bar i{background:linear-gradient(90deg,#ff8fb2,#ff3d7f)}
+.tone-best .chem-num{color:#e0356b}
+.tone-best .chem-chip{background:#fff0f5;color:#c0245c}
+.tone-good .chem-bar i{background:linear-gradient(90deg,#ffd36e,#f5a623)}
+.tone-good .chem-chip{background:#fff8e8;color:#a1671f}
+.tone-ok .chem-chip{background:#eef6ff;color:#1b5fb8}
+.tone-meh .chem-bar i{background:linear-gradient(90deg,#c7d2de,#98a2b3)}
+.tone-meh .chem-chip{background:#f3f5f8;color:#667085}
+.tone-bad .chem-bar i{background:linear-gradient(90deg,#ffb4b4,#f04438)}
+.tone-bad .chem-chip{background:#fff1f0;color:#c0261a}
+.rel-link{
+  display:block;margin-top:10px;text-align:center;
+  font-size:11.5px;font-weight:800;color:var(--blue);text-decoration:none;
+  background:#f2f7ff;border:1px solid #dbe8fb;
+  padding:8px;border-radius:9px;
+}
+
+/* 친구 현황 리스트 */
+.rel-list-card{background:var(--card);border-radius:var(--radius);box-shadow:var(--shadow);padding:11px 10px 6px}
+.rel-list-title{font-size:12px;font-weight:800;color:var(--deep);padding:0 3px 6px;letter-spacing:-.2px}
+.rel-list{list-style:none;display:flex;flex-direction:column}
+.rel-item{display:flex;align-items:center;gap:8px;padding:8px 3px;border-top:1px solid #f0f3f8;cursor:pointer;outline:none}
+.rel-item:first-child{border-top:0}
+.rel-item.is-sel{background:#f5f9ff;border-radius:9px}
+.rel-face{width:28px;height:28px;flex:0 0 28px;border-radius:50%;display:grid;place-items:center;font-size:14px;background:var(--av,#eef4ff)}
+.rel-item-main{min-width:0;flex:1}
+.rel-item-top{display:flex;align-items:center;gap:4px;min-width:0}
+.rel-item-top b{font-size:11.5px;font-weight:800;letter-spacing:-.2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:92px}
+.rel-item-sub{margin-top:2px}
+.rel-quiet{font-size:9.5px;color:#b3bac5;font-weight:600}
+.rel-item-stats{display:flex;flex-direction:column;align-items:flex-end;gap:1px;font-size:9px;color:#667085;font-weight:700;white-space:nowrap}
+.rel-item-stats b{color:var(--blue);font-weight:800}
+.rel-item-stats .rel-bestie{color:#c0245c;font-weight:800}
 
 /* ===================== 피드 끝 ===================== */
 .feed-end{
@@ -446,9 +590,11 @@ textarea#proxyInput:focus{border-color:#a9c8f5;box-shadow:0 0 0 3px rgba(24,119,
   .post-body{font-size:14px}
 }
 
-/* 4탭(전체/토론/베스트/의견방)이 360~390px 에서도 한 줄로 */
+/* 5탭(피드/토론/베스트/관계도/의견방)이 360~390px 에서도 한 줄로 */
 @media (max-width:400px){
-  .tab{font-size:11.4px;letter-spacing:-.5px;padding:11px 1px 10px}
+  .tab{font-size:10.8px;letter-spacing:-.6px;padding:11px 0 10px;gap:2px}
+  .t-ico{font-size:10px}
+  .gh-count{font-size:9px;padding:2px 6px}
 }
 
 @media (min-width:900px){
@@ -461,9 +607,12 @@ textarea#proxyInput:focus{border-color:#a9c8f5;box-shadow:0 0 0 3px rgba(24,119,
   .debate-topic{max-width:780px}
   .gauge{max-width:640px}
   .tabs{justify-content:center}
-  .tab{flex:0 0 auto;padding:13px 46px}
+  .tab{flex:0 0 auto;padding:13px 38px}
   .tab.is-active::after{left:26%;right:26%}
   .feed{gap:12px}
+  .graph-view{gap:12px}
+  .graph-card{padding:14px 14px 8px}
+  .rel-card{padding:14px}
   .dock{display:none}
   .side{
     display:flex;flex-direction:column;gap:12px;

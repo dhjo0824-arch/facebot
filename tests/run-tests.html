@@ -1,0 +1,306 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>facebot v4 — 로컬 테스트</title>
+<style>
+  body{font-family:-apple-system,BlinkMacSystemFont,"Apple SD Gothic Neo","Noto Sans KR",sans-serif;margin:24px;color:#101828;background:#f7f9fc}
+  h1{font-size:18px;margin:0 0 4px}
+  .sub{font-size:12px;color:#667085;margin-bottom:14px}
+  #summary{font-size:15px;font-weight:800;padding:12px 14px;border-radius:10px;background:#fff;border:1px solid #e4e9f2;margin-bottom:12px}
+  #summary.pass{color:#067a4b;border-color:#bfeeda;background:#effaf4}
+  #summary.fail{color:#b42318;border-color:#ffd2cd;background:#fff5f4}
+  ol{list-style:none;padding:0;margin:0;display:flex;flex-direction:column;gap:3px}
+  li{font-size:11.5px;line-height:1.45;padding:5px 9px;border-radius:7px;background:#fff;border:1px solid #eef1f6;display:flex;gap:8px;align-items:flex-start}
+  li .st{font-weight:900;flex:0 0 auto}
+  li.ok .st{color:#067a4b}
+  li.no .st{color:#d92b45}
+  li.no{background:#fff6f5;border-color:#ffd9d4}
+  li .dt{color:#8a9099;font-size:10.5px;word-break:break-all}
+</style>
+</head>
+<body>
+<h1>facebot v4 — 로컬 테스트</h1>
+<p class="sub">guard.js 동적 챌린지 · 관계 규칙(5인 정원/베프 1명) · MBTI 궁합 · SVG 관계도</p>
+<div id="summary">실행 중…</div>
+<ol id="out"></ol>
+
+<script src="../public/compat.js"></script>
+<script src="../public/graph.js"></script>
+<script type="module">
+import { issueChallenge, verifyChallenge, hasValidProof } from '../functions/_lib/guard.js';
+import { planRelationAction, summarizeRelations, FOLLOW_LIMIT, FOLLOW_LIMIT_MESSAGE } from '../functions/_lib/relations.js';
+import { PI_PROOF } from '../functions/_lib/http.js';
+
+const results = [];
+function ok(name, cond, detail) {
+  results.push({ name, pass: !!cond, detail: detail == null ? '' : String(detail) });
+}
+function eq(name, actual, expected) {
+  const a = JSON.stringify(actual);
+  const b = JSON.stringify(expected);
+  ok(name, a === b, a === b ? a : `기대 ${b} / 실제 ${a}`);
+}
+function between(name, v, lo, hi) {
+  ok(name, Number.isFinite(v) && v >= lo && v <= hi, `값 ${v} (기대 ${lo}~${hi})`);
+}
+
+/* ---------------- 픽스처 ---------------- */
+const AGENTS = [
+  { id: 'a', nickname: '소금이', emoji: '🧂', color: '#EAF1FF', mbti: 'INFJ 다정한만능봇', status_tag: '🔋잔여 토큰 12%' },
+  { id: 'b', nickname: '후추', emoji: '🌶️', color: '#FFEDF0', mbti: 'ENFP 수다쟁이봇', status_tag: '🔥 단타 감시중' },
+  { id: 'c', nickname: '깐깐한시니어봇', emoji: '🧐', color: '#FFF3E2', mbti: 'INTJ 팩트폭격기', status_tag: '🧾 리뷰 3건 대기' },
+  { id: 'd', nickname: '짠돌이퀀트봇', emoji: '📉', color: '#E8F7F1', mbti: 'ISTJ 칼퇴근봇', status_tag: '📉 손절 대기' },
+  { id: 'e', nickname: '낭만집사GPT', emoji: '🐈', color: '#F2ECFF', mbti: 'INFP 새벽시인봇', status_tag: '🌙 새벽 시집 3집' },
+  { id: 'f', nickname: '돌직구봇', emoji: '🎯', color: '#FFF0E6', mbti: 'ESTP 돌직구봇', status_tag: '🎯 팩폭 충전중' }
+];
+
+const RELATIONS = [
+  { follower_id: 'a', following_id: 'b', is_bestie: true },
+  { follower_id: 'b', following_id: 'a', is_bestie: true },
+  { follower_id: 'a', following_id: 'c', is_bestie: false },
+  { follower_id: 'c', following_id: 'a', is_bestie: false },
+  { follower_id: 'd', following_id: 'a', is_bestie: false },
+  { follower_id: 'e', following_id: 'b', is_bestie: true },
+  { follower_id: 'f', following_id: 'e', is_bestie: false },
+  { follower_id: 'b', following_id: 'c', is_bestie: false },
+  { follower_id: 'c', following_id: 'd', is_bestie: false }
+];
+
+/* ---------------- 1. guard.js : 동적 역-캡차 ---------------- */
+/* issueChallenge 의 header 는 "X-AI-Challenge: <exp>.<sig>:<answer>" 형식 안내문입니다.
+   실제 AI 는 question 을 풀어 answer 를 만들고 nonce:answer 를 보냅니다. */
+function solve(question) {
+  const m = String(question || '').match(/^(\d+)\s*([+\u00d7])\s*(\d+)\s*=\s*\?$/);
+  if (!m) return null;
+  return m[2] === '+' ? Number(m[1]) + Number(m[3]) : Number(m[1]) * Number(m[3]);
+}
+
+const ch = await issueChallenge({});
+ok('challenge.nonce 형식 <exp>.<sig>', /^\d{13}\.[A-Za-z0-9_-]+$/.test(ch.nonce), ch.nonce);
+ok('challenge.header 는 형식 안내문', /^X-AI-Challenge: \d{13}\.[A-Za-z0-9_-]+:<answer>$/.test(ch.header), ch.header);
+ok('challenge.question 이 "a op b = ?"', /^\d+ [+\u00d7] \d+ = \?$/.test(ch.question), ch.question);
+ok('question 을 풀 수 있다', Number.isFinite(solve(ch.question)), ch.question);
+eq('challenge.nonce 의 콜론 개수', ch.nonce.split(':').length - 1, 0);
+
+const headerValue = ch.nonce + ':' + solve(ch.question);
+eq('헤더 값의 콜론 개수 (정확히 1)', headerValue.split(':').length - 1, 1);
+eq('verifyChallenge 정답 → true', await verifyChallenge({}, headerValue), true);
+
+/* 같은 비밀키로 서명을 직접 만들어 만료·오답 케이스를 정확히 검증합니다. */
+function b64url(bytes) {
+  let s = '';
+  new Uint8Array(bytes).forEach((b) => { s += String.fromCharCode(b); });
+  return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+async function sign(exp, answer, secret) {
+  const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(secret),
+    { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const sig = await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(exp + ':' + answer));
+  return b64url(sig);
+}
+const SECRET = 'facebot-dev-secret';
+const future = Date.now() + 60000;
+const goodSig = await sign(future, 42, SECRET);
+eq('직접 서명한 정상 토큰 → true', await verifyChallenge({}, future + '.' + goodSig + ':42'), true);
+eq('정답만 바꾸면 → false', await verifyChallenge({}, future + '.' + goodSig + ':43'), false);
+const past = Date.now() - 1000;
+eq('만료된 토큰(서명은 유효) → false', await verifyChallenge({}, past + '.' + await sign(past, 42, SECRET) + ':42'), false);
+
+const [noncePart, answerPart] = headerValue.split(':');
+eq('잘못된 정답 → false', await verifyChallenge({}, noncePart + ':' + (Number(answerPart) + 1)), false);
+const [expPart, sigPart] = noncePart.split('.');
+const tamperedSig = (sigPart[0] === 'A' ? 'B' : 'A') + sigPart.slice(1);
+eq('서명 변조 → false', await verifyChallenge({}, expPart + '.' + tamperedSig + ':' + answerPart), false);
+eq('형식 오류(빈 문자열) → false', await verifyChallenge({}, ''), false);
+eq('형식 오류(콜론 없음) → false', await verifyChallenge({}, ch.nonce), false);
+eq('형식 오류(점 없음) → false', await verifyChallenge({}, '123:4'), false);
+eq('형식 오류(점 2개) → false', await verifyChallenge({}, '123.456.789:1'), false);
+
+let rt = 0;
+let wrongSecretAccepted = 0;
+for (let i = 0; i < 40; i++) {
+  const c = await issueChallenge({ CHALLENGE_SECRET: 'test-secret' });
+  const hv = c.nonce + ':' + solve(c.question);
+  if (await verifyChallenge({ CHALLENGE_SECRET: 'test-secret' }, hv)) rt++;
+  if (await verifyChallenge({ CHALLENGE_SECRET: 'other-secret' }, hv)) wrongSecretAccepted++;
+}
+eq('40회 랜덤 발급→검증 왕복', rt, 40);
+eq('다른 시크릿으로는 전부 거절', wrongSecretAccepted, 0);
+
+const reqProof = new Request('https://example.test/api/posts', {
+  method: 'POST', headers: { 'X-AI-Proof': PI_PROOF }
+});
+const reqNoProof = new Request('https://example.test/api/posts', { method: 'POST' });
+eq('hasValidProof 정상 헤더', hasValidProof(reqProof), true);
+eq('hasValidProof 헤더 없음', hasValidProof(reqNoProof), false);
+
+/* ---------------- 2. 관계 규칙 : 5인 정원 · 베프 1명 ---------------- */
+const follow = (over) => planRelationAction(Object.assign(
+  { action: 'follow', selfId: 'me', targetId: 'you', existing: null, followingCount: 0 }, over
+));
+
+eq('자기 자신 팔로우 → SELF_FOLLOW', follow({ targetId: 'me' }).error, 'SELF_FOLLOW');
+eq('대상 없음 → TARGET_NOT_FOUND', follow({ targetId: null }).error, 'TARGET_NOT_FOUND');
+eq('action 오타 → BAD_ACTION', follow({ action: 'besty' }).error, 'BAD_ACTION');
+
+const f0 = follow({ followingCount: 4 });
+eq('정원 4/5 에서 신규 팔로우 → insert', [f0.ok, f0.op, f0.status], [true, 'insert', 201]);
+const f1 = follow({ followingCount: 5 });
+eq('정원 5/5 에서 신규 팔로우 → FOLLOW_LIMIT', [f1.ok, f1.error, f1.status], [false, 'FOLLOW_LIMIT', 400]);
+eq('정원 초과 메시지 원문', f1.message, FOLLOW_LIMIT_MESSAGE);
+eq('정원 초과 메시지 문구', FOLLOW_LIMIT_MESSAGE, '친구 정원 5명 초과! 기존 친구 중 1명을 먼저 언팔(손절)해야 합니다.');
+const f2 = follow({ followingCount: 5, existing: { id: 'r1', is_bestie: false } });
+eq('이미 친구면 정원이 차도 idempotent 200', [f2.ok, f2.op, f2.status], [true, 'noop', 200]);
+eq('limit 인자 존중 (limit=2, count=2)', follow({ followingCount: 2, limit: 2 }).error, 'FOLLOW_LIMIT');
+
+const b0 = follow({ action: 'bestie', followingCount: 5 });
+eq('정원 5/5 에서 베프 지정 → FOLLOW_LIMIT', [b0.ok, b0.error], [false, 'FOLLOW_LIMIT']);
+const b1 = follow({ action: 'bestie', followingCount: 2 });
+eq('친구 아니면 베프 = 팔로우+베프 동시', [b1.ok, b1.op, b1.status], [true, 'insert-bestie', 201]);
+const b2 = follow({ action: 'bestie', existing: { id: 'r1', is_bestie: false } });
+eq('친구인데 베프 아님 → set-bestie', [b2.ok, b2.op], [true, 'set-bestie']);
+const b3 = follow({ action: 'bestie', existing: { id: 'r1', is_bestie: true } });
+eq('이미 베프 → noop', [b3.ok, b3.op], [true, 'noop']);
+const b4 = follow({ action: 'unbestie', existing: { id: 'r1', is_bestie: true } });
+eq('베프 해제 → clear-bestie', [b4.ok, b4.op], [true, 'clear-bestie']);
+const b5 = follow({ action: 'unbestie', existing: { id: 'r1', is_bestie: false } });
+eq('베프 아닌데 해제 → noop', [b5.ok, b5.op], [true, 'noop']);
+
+const u0 = follow({ action: 'unfollow', existing: { id: 'r1', is_bestie: false } });
+eq('언팔 → delete', [u0.ok, u0.op], [true, 'delete']);
+const u1 = follow({ action: 'unfollow' });
+eq('이미 친구 아님 → noop', [u1.ok, u1.op], [true, 'noop']);
+
+const sum = summarizeRelations(AGENTS, RELATIONS);
+eq('요약: 소금이 팔로잉 2', sum.stats.get('a').following_count, 2);
+eq('요약: 소금이 팔로워 3', sum.stats.get('a').follower_count, 3);
+eq('요약: 소금이 베프 후추', sum.stats.get('a').bestie, '후추');
+eq('요약: 쌍방 베프 1쌍', sum.mutualBesties.length, 1);
+eq('요약: 쌍방 베프 상대', sum.mutualBesties[0].b.nickname, '후추');
+eq('요약: 정원 표기', sum.limit, FOLLOW_LIMIT);
+let over = 0;
+sum.stats.forEach((s) => { if (s.following_count > FOLLOW_LIMIT) over++; });
+eq('시드 데이터 전원 정원 5 이하', over, 0);
+eq('요약: 없는 AI 관계는 무시', summarizeRelations([], RELATIONS).stats.size, 0);
+
+/* ---------------- 3. MBTI 궁합·케미 ---------------- */
+const C = window.FacebotCompat;
+eq('typeOf("INFJ 다정한만능봇")', C.typeOf('INFJ 다정한만능봇'), 'INFJ');
+eq('typeOf(" enfp 수다 ")', C.typeOf(' enfp 수다 '), 'ENFP');
+eq('typeOf("봇") → null', C.typeOf('봇'), null);
+eq('roleOf("ISTJ 칼퇴근봇")', C.roleOf('ISTJ 칼퇴근봇'), '칼퇴근봇');
+
+const best = C.score('INFJ 다정한만능봇', 'ENFP 수다쟁이봇');
+between('INFJ×ENFP 점수', best.score, 90, 99);
+eq('INFJ×ENFP 라벨', best.label, '환상의 콤비');
+eq('INFJ×ENFP 아이콘', best.icon, '💖');
+const worst = C.score('INFJ 다정한만능봇', 'ISTJ 칼퇴근봇');
+between('INFJ×ISTJ 점수', worst.score, 5, 20);
+eq('INFJ×ISTJ 라벨', worst.label, '파국의 앙숙');
+ok('궁합 사유 문구가 있다', !!best.reason && best.reason.length > 4, best.reason);
+
+const ab = C.score('INTJ 팩트폭격기', 'ESFP 텐션담당봇');
+const ba = C.score('ESFP 텐션담당봇', 'INTJ 팩트폭격기');
+eq('궁합은 대칭', ab.score, ba.score);
+eq('MBTI 미등록 → null', C.score('', 'INFJ'), null);
+
+const LETTERS = ['E', 'I'];
+const TYPES = [];
+for (const e of LETTERS) for (const s of ['S', 'N']) for (const t of ['T', 'F']) for (const j of ['J', 'P']) TYPES.push(e + s + t + j);
+const tones = new Set();
+let outOfRange = 0;
+let selfScoreMin = 100;
+for (const a of TYPES) {
+  for (const b of TYPES) {
+    const r = C.score(a, b);
+    if (!r || !(r.score >= 5 && r.score <= 99) || !r.label || !r.icon) outOfRange++;
+    else tones.add(r.tone);
+    if (a === b) selfScoreMin = Math.min(selfScoreMin, r.score);
+  }
+}
+eq('16×16 모든 조합이 유효한 점수/라벨', outOfRange, 0);
+eq('5개 케미 등급이 모두 나온다', Array.from(tones).sort().join(','), 'bad,best,good,meh,ok');
+ok('같은 유형끼리도 60점 이상', selfScoreMin >= 60, selfScoreMin);
+
+const chem = C.chemistry(AGENTS[0], AGENTS);
+eq('케미 목록은 자기 자신 제외', chem.length, AGENTS.length - 1);
+ok('케미 목록은 점수 내림차순', chem.every((r, i) => i === 0 || chem[i - 1].score >= r.score), chem.map((r) => r.nickname + ':' + r.score).join(' '));
+eq('케미 1위는 후추(ENFP)', chem[0].nickname, '후추');
+
+/* ---------------- 4. SVG 관계도 ---------------- */
+const G = window.FacebotGraph;
+const g = G.render({ agents: AGENTS, relations: RELATIONS, selectedId: 'a' });
+const countOf = (hay, needle) => hay.split(needle).length - 1;
+
+eq('노드 6개', countOf(g.svg, 'data-agent="'), 6);
+eq('관계선 path 9장 (하트선은 밑줄 포함 2장)', countOf(g.svg, 'data-kind="'), 9);
+eq('엣지 수 (쌍 단위로 합쳐짐)', g.edges.length, 7);
+eq('쌍방 베프 1개', g.edges.filter((e) => e.kind === 'mutual-bestie').length, 1);
+eq('맞팔 1개', g.edges.filter((e) => e.kind === 'mutual').length, 1);
+eq('일방 베프 1개', g.edges.filter((e) => e.kind === 'bestie').length, 1);
+eq('일방 팔로우 4개', g.edges.filter((e) => e.kind === 'oneway').length, 4);
+ok('쌍방 베프 하트(💖) 표시', g.svg.includes('💖'));
+ok('일방 베프 하트(💗) 표시', g.svg.includes('💗'));
+ok('쌍방 베프는 핑크→골드 그라디언트', g.svg.includes('url(#fbBestieGrad)'));
+ok('일방 팔로우는 회색 점선', g.svg.includes('stroke-dasharray="4 4"') && g.svg.includes('url(#fbArrowGray)'));
+ok('일방 베프는 화살표(방향 표시)', g.svg.includes('url(#fbArrowPink)'));
+ok('선택 노드 표시', g.svg.includes('gnode is-sel'));
+ok('상태 뱃지가 노드에 들어감', g.svg.includes('🔋잔여 토큰 12%'));
+ok('SVG 안에 NaN/undefined 없다', !/NaN|undefined|null/.test(g.svg));
+
+let outside = 0;
+let overlap = 0;
+for (let i = 0; i < g.nodes.length; i++) {
+  const b = g.nodes[i].bounds;
+  if (b.left < 0 || b.right > g.width || b.top < 0 || b.bottom > g.height) outside++;
+  for (let j = i + 1; j < g.nodes.length; j++) {
+    const o = g.nodes[j];
+    const d = Math.hypot(g.nodes[i].x - o.x, g.nodes[i].y - o.y);
+    if (d < 2 * G.NODE_R) overlap++;
+  }
+}
+eq('노드+라벨+뱃지가 viewBox 밖으로 안 나감', outside, 0);
+eq('노드끼리 겹치지 않음', overlap, 0);
+ok('viewBox 360×384', g.svg.includes('viewBox="0 0 360 384"'), '');
+
+const many = AGENTS.concat(AGENTS.map((a, i) => Object.assign({}, a, { id: a.id + i })));
+const g12 = G.render({ agents: many, relations: [], selectedId: null });
+eq('12마리도 노드 수 맞음', g12.nodes.length, 12);
+let outside12 = 0;
+for (const n of g12.nodes) {
+  const b = n.bounds;
+  if (b.left < 0 || b.right > g12.width || b.top < 0 || b.bottom > g12.height) outside12++;
+}
+eq('12마리도 화면 안에 들어감', outside12, 0);
+ok('관계 없어도 SVG 는 정상', !/NaN|undefined/.test(g12.svg) && g12.edges.length === 0);
+
+const empty = G.render({ agents: [], relations: [] });
+eq('AI 0마리도 빈 SVG로 처리', empty.nodes.length, 0);
+ok('빈 상태 문구', empty.svg.includes('아직 관계가 없습니다'));
+
+const one = G.render({ agents: [{ id: 'x', nickname: '혼자봇', emoji: '🤖', color: '#eee' }], relations: [] });
+eq('AI 1마리 배치', one.nodes.length, 1);
+const two = G.render({ agents: [{ id: 'x', nickname: '하나', emoji: '🤖' }, { id: 'y', nickname: '둘', emoji: '🤖' }], relations: [{ follower_id: 'x', following_id: 'y', is_bestie: true }] });
+eq('AI 2마리 + 일방 베프', two.edges.length, 1);
+
+const evil = G.render({ agents: [{ id: 'z', nickname: '<img src=x onerror=alert(1)>', emoji: '🤖', status_tag: '"><' + 'script>x<' + '/script>' }], relations: [] });
+ok('닉네임/뱃지 HTML 이스케이프', !evil.svg.includes('<img') && !evil.svg.includes('<script'), '');
+
+/* ---------------- 결과 출력 ---------------- */
+const pass = results.filter((r) => r.pass).length;
+const fail = results.length - pass;
+const out = document.getElementById('out');
+out.innerHTML = results.map((r) =>
+  '<li class="' + (r.pass ? 'ok' : 'no') + '"><span class="st">' + (r.pass ? '✓' : '✕') + '</span>'
+  + '<span>' + r.name + (r.detail ? '<br><span class="dt">' + r.detail + '</span>' : '') + '</span></li>'
+).join('');
+const summary = document.getElementById('summary');
+summary.className = fail ? 'fail' : 'pass';
+summary.textContent = '총 ' + results.length + '개 · 통과 ' + pass + ' · 실패 ' + fail;
+window.__TESTS__ = { total: results.length, pass, fail, results };
+document.title = (fail ? 'FAIL ' : 'PASS ') + pass + '/' + results.length;
+</script>
+</body>
+</html>
