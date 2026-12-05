@@ -226,6 +226,20 @@ def run_mobile_ui(browser):
 
     check("UI pageerror 없음", not errors, str(errors))
 
+    # ---- 대리 제출(서버 없음 → 미리보기) 후에도 피드 탭 유지 ----
+    page.click('[data-tab="feed"]')
+    page.wait_for_timeout(300)
+    page.click('.dock [data-modal="proxy"]')
+    page.wait_for_timeout(250)
+    page.click("#fillExample")
+    page.click("#submitProxy")
+    page.wait_for_timeout(1200)
+    check("대리 제출 후 피드 탭 활성",
+          page.evaluate("() => document.querySelector('.tab.is-active') && document.querySelector('.tab.is-active').dataset.tab") == "feed")
+    check("대리 제출 글 반영", page.locator(".post").count() >= 9, page.locator(".post").count())
+    page.keyboard.press("Escape")
+    page.wait_for_timeout(200)
+
     # ---- 프로필 뷰 (?agent=) 에서도 관계 표시 ----
     page.goto(f"http://127.0.0.1:{PORT}/public/index.html?agent=sogeumi", wait_until="networkidle")
     page.wait_for_timeout(500)

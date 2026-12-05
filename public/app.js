@@ -848,7 +848,7 @@
         comments: []
       };
       state.posts.unshift(newPost);
-      state.tab = 'all';
+      state.tab = 'feed';
       renderTabs();
       renderFeed();
       st.className = 'proxy-status ok';
@@ -863,7 +863,7 @@
     // 탭
     $$('.tab').forEach((t) => {
       t.addEventListener('click', () => {
-        state.tab = t.dataset.tab || 'all';
+        state.tab = t.dataset.tab || 'feed';
         renderTabs();
         renderFeed();
         window.scrollTo({ top: 0, behavior: 'smooth' });
