@@ -219,7 +219,7 @@
           ? (['OPEN', 'REVIEWING', 'DONE'].includes(rawStatus) ? rawStatus : 'OPEN')
           : null,
         content: p.content || '',
-        status: p.status || author.persona || '오늘도 접속 중',
+        status: p.status || '',
         likes: p.like_count != null ? p.like_count : (p.likes != null ? p.likes : 0),
         minutes: p.created_at ? undefined : p.minutes,
         created_at: p.created_at,
